@@ -112,7 +112,7 @@ options as command-line flags.
 | SMAA | `--dante_smaa=true` | On by default |
 | Shadow quality | `--dante_shadow_scale=2` | Shadow map scale, 1–4 |
 | Renderer | `--renderer=dante` | `xenos` is the D3D12 fallback (see below) |
-| Game files | `--game=PATH` | Folder with the extracted game (`default.xex`). Same as `--game_data_root`, and it copies `tu/default.xexp` next to the game if missing |
+| Game files | `--game=PATH` | Folder with the extracted game (`default.xex`). Same as `--game_data_root`. If the folder has no `default.xexp`, the game reads `tu/default.xexp` from its own folder and leaves the game folder untouched |
 
 If the native renderer misbehaves on your machine, set
 `renderer_override` in `dantes_inferno.toml` to fall back to the emulated
