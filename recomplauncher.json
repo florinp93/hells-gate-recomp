@@ -23,6 +23,11 @@
       { "path": "{data}/logs" }
     ]
   },
+  "saves": [
+    "{data}/B13EBABEBABEBABE",
+    "{data}/achievements",
+    "{data}/dantes_inferno.toml"
+  ],
   "settings": [
     {
       "id": "frame_rate", "label": "Frame rate", "in": "args",
