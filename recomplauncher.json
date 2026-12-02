@@ -3,22 +3,24 @@
   "format": 1,
   "name": "Hell's Gate",
   "repo": "florinp93/hells-gate-recomp",
-  "game": {
-    "kind": "folder",
-    "label": "Your Dante's Inferno Xbox 360 game files: the folder with default.xex (extract your disc image with extract-xiso).",
-    "check": { "file": "default.xex" }
-  },
+  "inputs": [
+    {
+      "id": "game",
+      "label": "Your Dante's Inferno Xbox 360 game files: the folder with default.xex (extract your disc image with extract-xiso).",
+      "formats": [{ "type": "folder" }],
+      "check": { "file": "default.xex", "ids": ["454108CF"] }
+    }
+  ],
   "start": {
     "program": ["dantes_inferno.exe", "dantes_inferno"],
-    "args": ["--game", "{game}", "--renderer=dante"]
+    "args": ["--game={input:game}", "--renderer=dante"]
   },
   "folders": {
     "userdata": [
-      { "path": "{install}/userdata", "if": "{install}/portable.txt" },
-      { "path": "{documents}/dantes_inferno" }
+      { "path": "{data}" }
     ],
     "logs": [
-      { "path": "{install}/logs" }
+      { "path": "{data}/logs" }
     ]
   },
   "settings": [
