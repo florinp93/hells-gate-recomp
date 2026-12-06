@@ -15,7 +15,11 @@
 #include <rex/hook.h>
 #include <rex/ppc/context.h>
 
+#include <rex/logging/macros.h>
+
+#include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 
 namespace {
@@ -36,9 +40,33 @@ constexpr uint32_t kGameFrameTime = 0x82CBEB60;
 // previous frame's buttons at +2 (presses = buttons & ~previous).
 constexpr uint32_t kPadsOffset = 60, kPadStride = 68, kPadCount = 4;
 
-bool UiGated() {
-  static const bool gated = rex::cvar::Query<double>("video_mode_refresh_rate") > kUiRate + 0.5;
-  return gated;
+bool UiGated() { return rex::cvar::Query<double>("video_mode_refresh_rate") > kUiRate + 0.5; }
+
+constexpr uint32_t kGameRate = 0x82C98758;
+constexpr uint32_t kTicksPerFrame = 0x82C98750;
+constexpr uint32_t kRateCopies[] = {0x829AB13C, 0x829AA83C, 0x82CBEB30};
+constexpr uint32_t kFrameTimeConstants[] = {0x82CBEB2C, 0x82CBEC38};
+constexpr uint32_t kHalfFrameTime = 0x82CBEC44;
+constexpr uint32_t kFrameTimeMs = 0x82CB2A18;
+constexpr uint32_t kFrameTime1200 = 0x82CBEC40;
+constexpr uint32_t kIntegerRates[] = {0x829AA328, 0x829AA330};
+
+void ApplyRefreshRate(uint8_t* base) {
+  float current = LoadFloat(base, kGameRate);
+  if (current <= 0.0f) return;
+  float rate = float(std::clamp(rex::cvar::Query<double>("video_mode_refresh_rate"), 24.0, 240.0));
+  if (std::abs(rate - current) < 0.01f) return;
+  uint64_t ticks = Load64(base, kTicksPerFrame);
+  Store64(base, kTicksPerFrame, uint64_t(double(ticks) * current / rate + 0.5));
+  StoreFloat(base, kGameRate, rate);
+  for (uint32_t address : kRateCopies) StoreFloat(base, address, rate);
+  float frame_time = 1.0f / rate;
+  for (uint32_t address : kFrameTimeConstants) StoreFloat(base, address, frame_time);
+  StoreFloat(base, kHalfFrameTime, 1.0f / (rate * 2.0f));
+  StoreFloat(base, kFrameTimeMs, frame_time * 1000.0f);
+  StoreFloat(base, kFrameTime1200, frame_time * 1200.0f);
+  for (uint32_t address : kIntegerRates) Store32(base, address, uint32_t(rate + 0.5f));
+  REXLOG_INFO("FRAMERATE: game rate {} -> {}", current, rate);
 }
 
 // One UI update stream: runs once per 60 Hz real-time tick.
@@ -72,6 +100,7 @@ REX_HOOK_RAW(sub_8252EDC0) {
 // APT manager message handler (r4 = message).
 REX_EXTERN(__imp__sub_82629450);
 REX_HOOK_RAW(sub_82629450) {
+  ApplyRefreshRate(base);
   int stream = -1;
   if (UiGated() && ctx.r4.u32 == kUpdateMessage) {
     uint32_t id = Load32(base, kUpdateMessage);

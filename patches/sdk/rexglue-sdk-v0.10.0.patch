@@ -2937,7 +2937,7 @@ index 2be0e8e..2f583c7 100644
      unsupported_format_features_used_[uint32_t(format)] |=
          is_signed ? kUnsupportedSnormBit : kUnsupportedUnormBit;
 diff --git a/src/graphics/graphics_system.cpp b/src/graphics/graphics_system.cpp
-index 8f2fcb0..7953dfd 100644
+index 8f2fcb0..3e4891e 100644
 --- a/src/graphics/graphics_system.cpp
 +++ b/src/graphics/graphics_system.cpp
 @@ -39,6 +39,11 @@ REXCVAR_DEFINE_BOOL(store_shaders, true, "GPU",
@@ -2952,18 +2952,36 @@ index 8f2fcb0..7953dfd 100644
  namespace {
  
  rex::graphics::CommandProcessor::SwapPostEffect ParseSwapPostEffect(
-@@ -153,6 +158,10 @@ X_STATUS GraphicsSystem::SetupGuestGpu(runtime::FunctionDispatcher* function_dis
-         system::X_VIDEO_MODE video_mode;
-         kernel::xboxkrnl::VdQueryVideoMode(&video_mode);
-         double refresh_rate_hz = std::max(1.0, double(float(video_mode.refresh_rate)));
-+        double target_fps_value = REXCVAR_GET(target_fps);
-+        if (target_fps_value > 0.0) {
-+          refresh_rate_hz = std::clamp(target_fps_value, 1.0, 240.0);
-+        }
+@@ -150,15 +155,23 @@ X_STATUS GraphicsSystem::SetupGuestGpu(runtime::FunctionDispatcher* function_dis
+   vsync_worker_running_ = true;
+   vsync_worker_thread_ = system::object_ref<system::XHostThread>(
+       new system::XHostThread(kernel_state_, 128 * 1024, 0, [this]() {
+-        system::X_VIDEO_MODE video_mode;
+-        kernel::xboxkrnl::VdQueryVideoMode(&video_mode);
+-        double refresh_rate_hz = std::max(1.0, double(float(video_mode.refresh_rate)));
          uint64_t guest_tick_frequency = chrono::Clock::guest_tick_frequency();
-         uint64_t vsync_interval_ticks =
-             std::max(uint64_t(1), uint64_t(double(guest_tick_frequency) / refresh_rate_hz));
-@@ -166,7 +175,11 @@ X_STATUS GraphicsSystem::SetupGuestGpu(runtime::FunctionDispatcher* function_dis
+-        uint64_t vsync_interval_ticks =
+-            std::max(uint64_t(1), uint64_t(double(guest_tick_frequency) / refresh_rate_hz));
++        auto vsync_interval = [guest_tick_frequency] {
++          system::X_VIDEO_MODE video_mode;
++          kernel::xboxkrnl::VdQueryVideoMode(&video_mode);
++          double refresh_rate_hz = std::max(1.0, double(float(video_mode.refresh_rate)));
++          double target_fps_value = REXCVAR_GET(target_fps);
++          if (target_fps_value > 0.0) {
++            refresh_rate_hz = std::clamp(target_fps_value, 1.0, 240.0);
++          }
++          return std::max(uint64_t(1), uint64_t(double(guest_tick_frequency) / refresh_rate_hz));
++        };
++        uint64_t vsync_interval_ticks = vsync_interval();
+         uint64_t no_vsync_interval_ticks = std::max(uint64_t(1), guest_tick_frequency / 1000);
+         uint64_t last_frame_time = chrono::Clock::QueryGuestTickCount();
++        uint32_t iterations = 0;
+         while (vsync_worker_running_) {
++          if (++iterations % 250 == 0) vsync_interval_ticks = vsync_interval();
+           uint64_t current_time = chrono::Clock::QueryGuestTickCount();
+           uint64_t interval_ticks =
+               REXCVAR_GET(vsync) ? vsync_interval_ticks : no_vsync_interval_ticks;
+@@ -166,7 +179,11 @@ X_STATUS GraphicsSystem::SetupGuestGpu(runtime::FunctionDispatcher* function_dis
              MarkVblank();
              last_frame_time += interval_ticks;
            }
@@ -5128,34 +5146,46 @@ index 23645ef..110e310 100644
      // make the latency even worse.
      swapchain_create_info.presentMode = VK_PRESENT_MODE_FIFO_RELAXED_KHR;
 diff --git a/src/graphics/pipeline/shader/spirv_translator_fetch.cpp b/src/graphics/pipeline/shader/spirv_translator_fetch.cpp
-index 9ce3bb4..f3ede90 100644
+index 9ce3bb4..d0ee056 100644
 --- a/src/graphics/pipeline/shader/spirv_translator_fetch.cpp
 +++ b/src/graphics/pipeline/shader/spirv_translator_fetch.cpp
-@@ -974,8 +974,8 @@ void SpirvShaderTranslator::ProcessTextureFetchInstruction(
-       coordinates[coordinate_component_index] = coordinates_operand;
+@@ -975,7 +975,10 @@ void SpirvShaderTranslator::ProcessTextureFetchInstruction(
      }
      spv::Id texture_resolution_scaled = spv::NoResult;
--    uint32_t revert_resolution_scale_axes =
+     uint32_t revert_resolution_scale_axes =
 -        uint32_t(draw_resolution_scale_x_ > 1) | (uint32_t(draw_resolution_scale_y_ > 1) << 1);
-+    uint32_t revert_resolution_scale_axes = uint32_t(DrawResolutionScaleX() != 1.0f) |
-+                                            (uint32_t(DrawResolutionScaleY() != 1.0f) << 1);
++        dynamic_draw_resolution_scale_
++            ? 0b011u
++            : uint32_t(DrawResolutionScaleX() != 1.0f) |
++                  (uint32_t(DrawResolutionScaleY() != 1.0f) << 1);
      spv::Id const_texture_resolution_scale[] = {spv::NoResult, spv::NoResult};
      spv::Id const_texture_resolution_scale_reciprocal[] = {spv::NoResult, spv::NoResult};
      if (revert_resolution_scale_axes) {
-@@ -991,16 +991,14 @@ void SpirvShaderTranslator::ProcessTextureFetchInstruction(
+@@ -990,17 +993,24 @@ void SpirvShaderTranslator::ProcessTextureFetchInstruction(
+           builder_->createBinOp(spv::OpBitwiseAnd, type_uint_, textures_resolution_scaled,
                                  builder_->makeUintConstant(UINT32_C(1) << fetch_constant_index)),
            const_uint_0_);
-       if (revert_resolution_scale_axes & 0b001) {
--        const_texture_resolution_scale[0] =
+-      if (revert_resolution_scale_axes & 0b001) {
++      if (dynamic_draw_resolution_scale_) {
+         const_texture_resolution_scale[0] =
 -            builder_->makeFloatConstant(float(draw_resolution_scale_x_));
++            LoadSystemConstantFloat(kSystemConstantResolutionScaleX);
++        const_texture_resolution_scale[1] =
++            LoadSystemConstantFloat(kSystemConstantResolutionScaleY);
++        const_texture_resolution_scale_reciprocal[0] =
++            LoadSystemConstantFloat(kSystemConstantResolutionScaleReciprocalX);
++        const_texture_resolution_scale_reciprocal[1] =
++            LoadSystemConstantFloat(kSystemConstantResolutionScaleReciprocalY);
++      } else if (revert_resolution_scale_axes & 0b001) {
 +        const_texture_resolution_scale[0] = builder_->makeFloatConstant(DrawResolutionScaleX());
          const_texture_resolution_scale_reciprocal[0] =
 -            builder_->makeFloatConstant(1.0f / float(draw_resolution_scale_x_));
 +            builder_->makeFloatConstant(1.0f / DrawResolutionScaleX());
        }
-       if (revert_resolution_scale_axes & 0b010) {
+-      if (revert_resolution_scale_axes & 0b010) {
 -        const_texture_resolution_scale[1] =
 -            builder_->makeFloatConstant(float(draw_resolution_scale_y_));
++      if (!dynamic_draw_resolution_scale_ && (revert_resolution_scale_axes & 0b010)) {
 +        const_texture_resolution_scale[1] = builder_->makeFloatConstant(DrawResolutionScaleY());
          const_texture_resolution_scale_reciprocal[1] =
 -            builder_->makeFloatConstant(1.0f / float(draw_resolution_scale_y_));
@@ -5163,7 +5193,7 @@ index 9ce3bb4..f3ede90 100644
        }
      }
  
-@@ -2029,11 +2027,57 @@ void SpirvShaderTranslator::ProcessTextureFetchInstruction(
+@@ -2029,11 +2039,57 @@ void SpirvShaderTranslator::ProcessTextureFetchInstruction(
            }
          }
  
@@ -5224,10 +5254,10 @@ index 9ce3bb4..f3ede90 100644
          {
            uint32_t result_remaining_components = used_result_nonzero_components;
 diff --git a/include/rex/graphics/pipeline/shader/spirv_translator.h b/include/rex/graphics/pipeline/shader/spirv_translator.h
-index dce3dbf..fc18299 100644
+index dce3dbf..123df46 100644
 --- a/include/rex/graphics/pipeline/shader/spirv_translator.h
 +++ b/include/rex/graphics/pipeline/shader/spirv_translator.h
-@@ -307,6 +307,11 @@ class SpirvShaderTranslator : public ShaderTranslator {
+@@ -307,6 +307,16 @@ class SpirvShaderTranslator : public ShaderTranslator {
      uint32_t vertex_index_max;
      float tessellation_factor_range_min;
      float tessellation_factor_range_max;
@@ -5236,10 +5266,15 @@ index dce3dbf..fc18299 100644
 +    // fixed-point format. The guest filters these to 16 fractional bits, and
 +    // some shaders compare the result against exact values, so it's rounded.
 +    uint32_t textures_round_normalized;
++
++    float resolution_scale_x;
++    float resolution_scale_y;
++    float resolution_scale_reciprocal_x;
++    float resolution_scale_reciprocal_y;
    };
  
    enum ConstantBuffer : uint32_t {
-@@ -411,6 +416,16 @@ class SpirvShaderTranslator : public ShaderTranslator {
+@@ -411,6 +421,18 @@ class SpirvShaderTranslator : public ShaderTranslator {
          draw_resolution_scale_x_(draw_resolution_scale_x ? draw_resolution_scale_x : 1),
          draw_resolution_scale_y_(draw_resolution_scale_y ? draw_resolution_scale_y : 1) {}
  
@@ -5253,10 +5288,12 @@ index dce3dbf..fc18299 100644
 +    draw_resolution_scale_y_fractional_ = y;
 +  }
 +
++  void SetDynamicDrawResolutionScale(bool dynamic) { dynamic_draw_resolution_scale_ = dynamic; }
++
    uint64_t GetDefaultVertexShaderModification(
        uint32_t dynamic_addressable_register_count,
        Shader::HostVertexShaderType host_vertex_shader_type =
-@@ -758,6 +773,19 @@ class SpirvShaderTranslator : public ShaderTranslator {
+@@ -758,6 +780,21 @@ class SpirvShaderTranslator : public ShaderTranslator {
    bool edram_fragment_shader_interlock_;
    uint32_t draw_resolution_scale_x_;
    uint32_t draw_resolution_scale_y_;
@@ -5264,6 +5301,8 @@ index dce3dbf..fc18299 100644
 +  // SetFractionalDrawResolutionScale.
 +  float draw_resolution_scale_x_fractional_ = 0.0f;
 +  float draw_resolution_scale_y_fractional_ = 0.0f;
++  bool dynamic_draw_resolution_scale_ = false;
++  spv::Id LoadSystemConstantFloat(uint32_t index);
 +
 +  float DrawResolutionScaleX() const {
 +    return draw_resolution_scale_x_fractional_ > 0.0f ? draw_resolution_scale_x_fractional_
@@ -5276,46 +5315,64 @@ index dce3dbf..fc18299 100644
  
    // Is currently writing the empty depth-only pixel shader, such as for depth
    // and stencil testing with fragment shader interlock.
-@@ -879,6 +907,7 @@ class SpirvShaderTranslator : public ShaderTranslator {
+@@ -879,6 +916,11 @@ class SpirvShaderTranslator : public ShaderTranslator {
      kSystemConstantEdramRTKeepMask,
      kSystemConstantEdramRTClamp,
      kSystemConstantEdramBlendConstant,
 +    kSystemConstantTexturesRoundNormalized,
++    kSystemConstantResolutionScaleX,
++    kSystemConstantResolutionScaleY,
++    kSystemConstantResolutionScaleReciprocalX,
++    kSystemConstantResolutionScaleReciprocalY,
    };
    spv::Id uniform_system_constants_;
    spv::Id uniform_float_constants_;
 diff --git a/src/graphics/pipeline/shader/spirv_translator.cpp b/src/graphics/pipeline/shader/spirv_translator.cpp
-index 1774f97..a3817a5 100644
+index 1774f97..09737fa 100644
 --- a/src/graphics/pipeline/shader/spirv_translator.cpp
 +++ b/src/graphics/pipeline/shader/spirv_translator.cpp
-@@ -309,6 +309,8 @@ void SpirvShaderTranslator::StartTranslation() {
+@@ -309,6 +309,14 @@ void SpirvShaderTranslator::StartTranslation() {
        {"edram_rt_keep_mask", offsetof(SystemConstants, edram_rt_keep_mask), type_uint4_array_2},
        {"edram_rt_clamp", offsetof(SystemConstants, edram_rt_clamp), type_float4_array_4},
        {"edram_blend_constant", offsetof(SystemConstants, edram_blend_constant), type_float4_},
 +      {"textures_round_normalized", offsetof(SystemConstants, textures_round_normalized),
 +       type_uint_},
++      {"resolution_scale_x", offsetof(SystemConstants, resolution_scale_x), type_float_},
++      {"resolution_scale_y", offsetof(SystemConstants, resolution_scale_y), type_float_},
++      {"resolution_scale_reciprocal_x", offsetof(SystemConstants, resolution_scale_reciprocal_x),
++       type_float_},
++      {"resolution_scale_reciprocal_y", offsetof(SystemConstants, resolution_scale_reciprocal_y),
++       type_float_},
    };
    id_vector_temp_.clear();
    id_vector_temp_.reserve(rex::countof(system_constants));
-@@ -3210,10 +3212,10 @@ void SpirvShaderTranslator::StartFragmentShaderInMain() {
+@@ -3210,10 +3218,14 @@ void SpirvShaderTranslator::StartFragmentShaderInMain() {
              builder_->createAccessChain(spv::StorageClassInput, input_fragment_coordinates_,
                                          id_vector_temp_),
              spv::NoPrecision));
 -    if (draw_resolution_scale_x_ > 1) {
-+    if (DrawResolutionScaleX() != 1.0f) {
++    if (dynamic_draw_resolution_scale_) {
        param_gen_x = builder_->createNoContractionBinOp(
            spv::OpFMul, type_float_, param_gen_x,
 -          builder_->makeFloatConstant(1.0f / float(draw_resolution_scale_x_)));
++          LoadSystemConstantFloat(kSystemConstantResolutionScaleReciprocalX));
++    } else if (DrawResolutionScaleX() != 1.0f) {
++      param_gen_x = builder_->createNoContractionBinOp(
++          spv::OpFMul, type_float_, param_gen_x,
 +          builder_->makeFloatConstant(1.0f / DrawResolutionScaleX()));
      }
      param_gen_x = builder_->createUnaryBuiltinCall(type_float_, ext_inst_glsl_std_450_,
                                                     GLSLstd450FAbs, param_gen_x);
-@@ -3246,10 +3248,10 @@ void SpirvShaderTranslator::StartFragmentShaderInMain() {
+@@ -3246,10 +3258,14 @@ void SpirvShaderTranslator::StartFragmentShaderInMain() {
              builder_->createAccessChain(spv::StorageClassInput, input_fragment_coordinates_,
                                          id_vector_temp_),
              spv::NoPrecision));
 -    if (draw_resolution_scale_y_ > 1) {
-+    if (DrawResolutionScaleY() != 1.0f) {
++    if (dynamic_draw_resolution_scale_) {
++      param_gen_y = builder_->createNoContractionBinOp(
++          spv::OpFMul, type_float_, param_gen_y,
++          LoadSystemConstantFloat(kSystemConstantResolutionScaleReciprocalY));
++    } else if (DrawResolutionScaleY() != 1.0f) {
        param_gen_y = builder_->createNoContractionBinOp(
            spv::OpFMul, type_float_, param_gen_y,
 -          builder_->makeFloatConstant(1.0f / float(draw_resolution_scale_y_)));
@@ -5323,6 +5380,20 @@ index 1774f97..a3817a5 100644
      }
      param_gen_y = builder_->createUnaryBuiltinCall(type_float_, ext_inst_glsl_std_450_,
                                                     GLSLstd450FAbs, param_gen_y);
+@@ -4324,4 +4340,13 @@ spv::Id SpirvShaderTranslator::LinearToPWLGamma(spv::Id linear, bool linear_pre_
+       offset);
+ }
+ 
++spv::Id SpirvShaderTranslator::LoadSystemConstantFloat(uint32_t index) {
++  id_vector_temp_.clear();
++  id_vector_temp_.push_back(builder_->makeIntConstant(int(index)));
++  return builder_->createLoad(
++      builder_->createAccessChain(spv::StorageClassUniform, uniform_system_constants_,
++                                  id_vector_temp_),
++      spv::NoPrecision);
++}
++
+ }  // namespace rex::graphics
 diff --git a/include/rex/input/device.h b/include/rex/input/device.h
 index 7b67ceb..4438ba2 100644
 --- a/include/rex/input/device.h
@@ -5431,7 +5502,7 @@ index c7c440d..b06d057 100644
    }
  }
 diff --git a/src/audio/xma_context.cpp b/src/audio/xma_context.cpp
-index 11b83be..4ee14f9 100644
+index 11b83be..30622ef 100644
 --- a/src/audio/xma_context.cpp
 +++ b/src/audio/xma_context.cpp
 @@ -98,6 +98,11 @@ bool XmaContext::Work() {
@@ -5446,7 +5517,39 @@ index 11b83be..4ee14f9 100644
    set_is_enabled(false);
  
    auto context_ptr = memory()->TranslateVirtual(guest_ptr());
-@@ -417,7 +422,8 @@ void XmaContext::StoreContextMerged(const XMA_CONTEXT_DATA& data,
+@@ -132,13 +137,31 @@ bool XmaContext::Work() {
+     return true;
+   }
+ 
++  constexpr int kMaxDecodesWithoutOutput = 256;
++  int decodes_without_output = 0;
++
+   while (remaining_subframe_blocks_in_output_buffer_ >= minimum_subframe_decode_count) {
++    const size_t write_offset_before = output_rb.write_offset();
+     Decode(&data);
+     Consume(&output_rb, &data);
+ 
+     if (!data.IsAnyInputBufferValid() || data.error_status == 4) {
+       break;
+     }
++
++    if (output_rb.write_offset() != write_offset_before) {
++      decodes_without_output = 0;
++    } else if (++decodes_without_output >= kMaxDecodesWithoutOutput) {
++      if (!stall_reported_) {
++        stall_reported_ = true;
++        REXAPU_WARN("XmaContext {}: {} decodes produced no output; dropping the rest of its input",
++                    id(), kMaxDecodesWithoutOutput);
++      }
++      data.input_buffer_0_valid = 0;
++      data.input_buffer_1_valid = 0;
++      data.input_buffer_read_offset = kBitsPerPacketHeader;
++      break;
++    }
+   }
+ 
+   data.output_buffer_write_offset = output_rb.write_offset() / kOutputBytesPerBlock;
+@@ -417,7 +440,8 @@ void XmaContext::StoreContextMerged(const XMA_CONTEXT_DATA& data,
    fresh.input_buffer_read_offset = data.input_buffer_read_offset;
    fresh.error_status = data.error_status;
    fresh.current_buffer = data.current_buffer;
@@ -5456,6 +5559,49 @@ index 11b83be..4ee14f9 100644
  
    fresh.Store(context_ptr);
  }
+@@ -623,6 +647,27 @@ void XmaContext::Decode(XMA_CONTEXT_DATA* data) {
+     packet_info.current_frame_size_ = static_cast<uint32_t>(frame_size);
+   }
+ 
++  const uint32_t frame_bits_available =
++      (kBitsPerPacket - kBitsPerPacketHeader) * 2 - (relative_offset - kBitsPerPacketHeader);
++  if (packet_info.current_frame_size_ <= kBitsPerFrameHeader ||
++      packet_info.current_frame_size_ > frame_bits_available) {
++    if (!bad_frame_reported_) {
++      bad_frame_reported_ = true;
++      REXAPU_WARN("XmaContext {}: frame size {} bits at offset {} is impossible; skipping packet",
++                  id(), packet_info.current_frame_size_,
++                  static_cast<uint32_t>(data->input_buffer_read_offset));
++    }
++    carry_valid_ = false;
++    const uint32_t next_offset = GetNextPacketReadOffset(current_input_buffer, packet_index + 1,
++                                                         current_input_packet_count);
++    if (next_offset == kBitsPerPacketHeader) {
++      SwapInputBuffer(data);
++    } else {
++      data->input_buffer_read_offset = next_offset;
++    }
++    return;
++  }
++
+   BitStream stream(current_input_buffer, (packet_index + 1) * kBitsPerPacket);
+   stream.SetOffset(data->input_buffer_read_offset);
+ 
+@@ -717,9 +762,11 @@ void XmaContext::Decode(XMA_CONTEXT_DATA* data) {
+ 
+   if (!packet_info.isLastFrameInPacket()) {
+     const uint32_t next_frame_offset =
+-        (data->input_buffer_read_offset + bits_to_copy) % kBitsPerPacket;
+-    data->input_buffer_read_offset = (packet_index * kBitsPerPacket) + next_frame_offset;
+-    return;
++        static_cast<uint32_t>(data->input_buffer_read_offset + bits_to_copy);
++    if (next_frame_offset < (packet_index + 1u) * kBitsPerPacket) {
++      data->input_buffer_read_offset = next_frame_offset;
++      return;
++    }
+   }
+ 
+   uint32_t next_input_offset =
 diff --git a/src/system/xam/content_manager.cpp b/src/system/xam/content_manager.cpp
 index bd6c797..b0637e7 100644
 --- a/src/system/xam/content_manager.cpp
@@ -6060,3 +6206,68 @@ index f4e0efd..ce6ecc5 100644
        return;
      }
      file << content;
+diff --git a/include/rex/audio/xma/context.h b/include/rex/audio/xma/context.h
+index 8426798..bd82202 100644
+--- a/include/rex/audio/xma/context.h
++++ b/include/rex/audio/xma/context.h
+@@ -299,6 +299,8 @@ class XmaContext {
+   // Loop subframe precision state
+   uint8_t loop_frame_output_limit_ = 0;
+   bool loop_start_skip_pending_ = false;
++  bool stall_reported_ = false;
++  bool bad_frame_reported_ = false;
+ 
+   // Start-padding realignment state. Attributes belong to the frame whose
+   // samples are still being assembled, so they land one decode after the frame
+diff --git a/src/audio/xma_decoder.cpp b/src/audio/xma_decoder.cpp
+index a0a178d..1495b72 100644
+--- a/src/audio/xma_decoder.cpp
++++ b/src/audio/xma_decoder.cpp
+@@ -22,6 +22,9 @@
+ #include <rex/system/thread_state.h>
+ #include <rex/system/xthread.h>
+ 
++#include <chrono>
++#include <mutex>
++
+ extern "C" {
+ #include "libavutil/log.h"
+ }  // extern "C"
+@@ -64,9 +67,37 @@ void av_log_callback(void* avcl, int level, const char* fmt, va_list va) {
+     return;
+   }
+ 
++  constexpr uint32_t kMaxMessagesPerSecond = 20;
++  static std::mutex rate_mutex;
++  static std::chrono::steady_clock::time_point window_start;
++  static uint32_t window_count = 0;
++  static uint64_t suppressed = 0;
++  {
++    std::lock_guard<std::mutex> lock(rate_mutex);
++    const auto now = std::chrono::steady_clock::now();
++    if (now - window_start >= std::chrono::seconds(1)) {
++      if (suppressed) {
++        REXAPU_WARN("ffmpeg: {} messages suppressed in the last second", suppressed);
++      }
++      window_start = now;
++      window_count = 0;
++      suppressed = 0;
++    }
++    if (++window_count > kMaxMessagesPerSecond) {
++      ++suppressed;
++      return;
++    }
++  }
++
+   string::StringBuffer buff;
+   buff.AppendVarargs(fmt, va);
+   auto msg = buff.to_string_view();
++  while (!msg.empty() && (msg.back() == '\n' || msg.back() == '\r')) {
++    msg.remove_suffix(1);
++  }
++  if (msg.empty()) {
++    return;
++  }
+ 
+   switch (level) {
+     case AV_LOG_ERROR:

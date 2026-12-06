@@ -50,12 +50,19 @@ inline float LoadFloat(const uint8_t* base, uint32_t address) {
   return value;
 }
 
+inline void Store8(uint8_t* base, uint32_t address, uint8_t value) {
+  *Ptr(base, address) = value;
+}
 inline void Store16(uint8_t* base, uint32_t address, uint16_t value) {
   value = __builtin_bswap16(value);
   std::memcpy(Ptr(base, address), &value, sizeof(value));
 }
 inline void Store32(uint8_t* base, uint32_t address, uint32_t value) {
   value = __builtin_bswap32(value);
+  std::memcpy(Ptr(base, address), &value, sizeof(value));
+}
+inline void Store64(uint8_t* base, uint32_t address, uint64_t value) {
+  value = __builtin_bswap64(value);
   std::memcpy(Ptr(base, address), &value, sizeof(value));
 }
 inline void StoreFloat(uint8_t* base, uint32_t address, float value) {

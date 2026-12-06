@@ -51,8 +51,7 @@ using ShaderVariants = std::unordered_map<uint64_t, std::vector<uint64_t>>;
 
 class ShaderCache {
  public:
-  // Render targets are scale_x / scale_y times the guest size.
-  ShaderCache(Diligent::IRenderDevice* device, float scale_x, float scale_y);
+  explicit ShaderCache(Diligent::IRenderDevice* device);
   ~ShaderCache();
 
   // Translates (cached) the shaders bound for a draw with the given state.

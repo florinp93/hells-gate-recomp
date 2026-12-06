@@ -4,6 +4,7 @@
 #include "button_glyphs.h"
 #include "draw_renderer.h"
 #include "guest_gpu_state.h"
+#include "guest_memory.h"
 #include "mod_loader.h"
 #include "png_dump.h"
 #include "render_stats.h"
@@ -81,11 +82,11 @@ REXCVAR_DEFINE_INT32(dante_resolution_scale, 1, "Graphics",
 REXCVAR_DEFINE_STRING(dante_resolution, "", "Graphics",
                       "renderer=dante: render resolution, 'WxH' (e.g. 1920x1080, 3440x1440) or "
                       "'auto' (window size). Wider than 16:9 sets the game's display aspect. "
-                      "Overrides dante_resolution_scale; read at startup");
+                      "Overrides dante_resolution_scale");
 
 REXCVAR_DEFINE_INT32(dante_shadow_scale, 2, "Graphics",
                      "renderer=dante: shadow map resolution relative to the frame's (1 = "
-                     "original, 2 or 4 = sharper shadows); read at startup")
+                     "original, 2 or 4 = sharper shadows)")
     .range(1, 4);
 
 REXCVAR_DEFINE_BOOL(dante_smaa, true, "Graphics",
@@ -244,6 +245,8 @@ uint32_t g_swap_new_targets = 0;
 struct RenderScale {
   float x = 1.0f, y = 1.0f;
   double display_aspect = 16.0 / 9.0;
+  bool standard_definition = false;
+  bool operator==(const RenderScale&) const = default;
 };
 
 // Render scale from dante_resolution ('WxH' / 'auto') or dante_resolution_scale.
@@ -254,7 +257,7 @@ struct RenderScale {
 // 1280x720 targets and squeezed to 4:3 like the console's scaler. Wider than
 // 16:9 sets the game's display aspect. Both are rendered anamorphically.
 // Aspects between 4:3 and 16:9 stay 16:9, letterboxed.
-RenderScale ComputeRenderScale(rex::ui::Window* window) {
+RenderScale ComputeRenderScale(rex::ui::Window* window, double aspect) {
   std::string mode = REXCVAR_GET(dante_resolution);
   uint32_t width = 0, height = 0;
   if (mode == "auto") {
@@ -269,7 +272,6 @@ RenderScale ComputeRenderScale(rex::ui::Window* window) {
     REXLOG_WARN("DanteDevice: dante_resolution '{}' not understood", mode);
   }
   RenderScale scale;
-  double aspect = rex::cvar::Query<double>("ultrawide_target_aspect");
   if (aspect <= 0.0) aspect = width && height ? double(width) / height : 16.0 / 9.0;
   // Height of the picture's box within the resolution.
   auto box_height = [&](double box_aspect) {
@@ -277,22 +279,45 @@ RenderScale ComputeRenderScale(rex::ui::Window* window) {
     return 720.0f * float(std::clamp(REXCVAR_GET(dante_resolution_scale), 1, 4));
   };
   if (aspect <= 4.0 / 3.0 + 0.01) {
-    rex::cvar::SetFlagByName("video_mode_width", "640");
-    rex::cvar::SetFlagByName("video_mode_height", "480");
-    rex::cvar::SetFlagByName("ultrawide_target_aspect", "0");
+    scale.standard_definition = true;
     scale.y = std::max(1.0f, box_height(4.0 / 3.0) / 720.0f);
     scale.x = std::max(1.0f, scale.y * 0.75f);
     scale.display_aspect = 4.0 / 3.0;
   } else if (aspect > 16.0 / 9.0 + 0.01) {
-    rex::cvar::SetFlagByName("ultrawide_target_aspect", fmt::format("{:.4f}", aspect));
     scale.y = std::max(1.0f, box_height(aspect) / 720.0f);
     scale.x = std::max(1.0f, float(720.0 * scale.y * aspect) / 1280.0f);
     scale.display_aspect = aspect;
   } else {
-    rex::cvar::SetFlagByName("ultrawide_target_aspect", "0");
     scale.x = scale.y = std::max(1.0f, box_height(16.0 / 9.0) / 720.0f);
   }
   return scale;
+}
+
+constexpr uint32_t kGuestDisplayAspect = 0x82C9873C;
+
+rex::ui::Window* g_window = nullptr;
+RenderScale g_render_scale;
+std::string g_scale_resolution;
+double g_scale_aspect_setting = 0.0;
+double g_requested_aspect = 0.0;
+uint32_t g_scale_window_width = 0, g_scale_window_height = 0;
+
+void SetStartupModeFlags(const RenderScale& scale) {
+  if (scale.standard_definition) {
+    rex::cvar::SetFlagByName("video_mode_width", "640");
+    rex::cvar::SetFlagByName("video_mode_height", "480");
+  }
+  rex::cvar::SetFlagByName("ultrawide_target_aspect",
+                           scale.display_aspect > 16.0 / 9.0 + 0.01
+                               ? fmt::format("{:.4f}", scale.display_aspect)
+                               : std::string("0"));
+}
+
+void RememberScaleInputs() {
+  g_scale_resolution = REXCVAR_GET(dante_resolution);
+  g_scale_aspect_setting = rex::cvar::Query<double>("ultrawide_target_aspect");
+  g_scale_window_width = g_window ? g_window->GetActualPhysicalWidth() : 0;
+  g_scale_window_height = g_window ? g_window->GetActualPhysicalHeight() : 0;
 }
 
 std::unique_ptr<VulkanDevice> g_device;
@@ -490,7 +515,7 @@ void ClearNewTexture(dl::ITexture* texture, bool depth) {
 RenderTarget* GetRenderTarget(const SurfaceDesc& s) {
   RenderTargetKey key{s.base_tile, s.pitch, s.format, s.depth};
   Scale scale{g_scale_x, g_scale_y};
-  if (g_shadow_maps.count(key)) {
+  if (g_shadow_map_factor != 1.0f && g_shadow_maps.count(key)) {
     scale = ShadowMapScale();
     // Within the device's largest texture.
     float limit = 16384.0f / float(std::max(s.width, s.height));
@@ -989,7 +1014,7 @@ DrawTargets BoundTargets(const uint8_t* base, uint32_t dev) {
   if (ReadSurface(base, Load32(base, dev + kDevDepthStencil), true, ds)) {
     RenderTargetKey key{ds.base_tile, ds.pitch, ds.format, true};
     t.shadow_map = !t.color_count && ds.width == ds.height;
-    if (t.shadow_map && g_shadow_map_factor != 1.0f && g_shadow_maps.insert(key).second) {
+    if (t.shadow_map && g_shadow_maps.insert(key).second) {
       REXLOG_INFO("NATIVE-RT shadow map: depth base={} pitch={} {}x{}", ds.base_tile, ds.pitch,
                   ds.width, ds.height);
     }
@@ -1444,7 +1469,12 @@ bool Start(rex::ui::Window* window, const std::filesystem::path& cache_dir, std:
         kMinVulkanMajor, kMinVulkanMinor);
     return false;
   }
-  RenderScale scale = ComputeRenderScale(window);
+  g_window = window;
+  g_requested_aspect = rex::cvar::Query<double>("ultrawide_target_aspect");
+  RenderScale scale = ComputeRenderScale(window, g_requested_aspect);
+  SetStartupModeFlags(scale);
+  g_render_scale = scale;
+  RememberScaleInputs();
   device->SetDisplayAspect(scale.display_aspect, true);
   g_device = std::move(device);
   g_scale_x = scale.x;
@@ -1460,7 +1490,7 @@ bool Start(rex::ui::Window* window, const std::filesystem::path& cache_dir, std:
   REXLOG_INFO("DanteDevice: resolution scale {:.3f} x {:.3f} ({}x{}, display aspect {:.4f})",
               g_scale_x, g_scale_y, target_scale.HostX(1280), target_scale.HostY(720),
               scale.display_aspect);
-  g_shader_cache = std::make_unique<ShaderCache>(g_device->RenderDevice(), g_scale_x, g_scale_y);
+  g_shader_cache = std::make_unique<ShaderCache>(g_device->RenderDevice());
   g_texture_cache = std::make_unique<TextureCache>(
       g_device->RenderDevice(), g_device->Context(),
       [](uint32_t address, uint32_t width, uint32_t height, uint32_t format,
@@ -1862,12 +1892,53 @@ void SetButtonGlyphBindingsSource(std::function<KeyBindings()> source) {
 }
 
 // Swap(pFrontBuffer, ...): present the native texture resolved to the front buffer.
+void UpdateRenderScale(const uint8_t* base) {
+  double aspect_setting = rex::cvar::Query<double>("ultrawide_target_aspect");
+  bool auto_resolution = REXCVAR_GET(dante_resolution) == "auto";
+  bool window_changed =
+      auto_resolution && g_window &&
+      (g_window->GetActualPhysicalWidth() != g_scale_window_width ||
+       g_window->GetActualPhysicalHeight() != g_scale_window_height);
+  if (REXCVAR_GET(dante_resolution) == g_scale_resolution &&
+      aspect_setting == g_scale_aspect_setting && !window_changed) {
+    return;
+  }
+  if (aspect_setting != g_scale_aspect_setting) g_requested_aspect = aspect_setting;
+  RememberScaleInputs();
+  RenderScale scale = ComputeRenderScale(g_window, g_requested_aspect);
+  if (scale.standard_definition != g_render_scale.standard_definition) {
+    REXLOG_INFO("DanteDevice: switching to or from 4:3 takes effect after a restart");
+    return;
+  }
+  if (scale == g_render_scale) return;
+  g_render_scale = scale;
+  g_scale_x = scale.x;
+  g_scale_y = scale.y;
+  g_device->SetDisplayAspect(scale.display_aspect, true);
+  if (!scale.standard_definition) {
+    float aspect = float(scale.display_aspect);
+    uint32_t bits;
+    std::memcpy(&bits, &aspect, sizeof(bits));
+    guest::Store32(const_cast<uint8_t*>(base), kGuestDisplayAspect, bits);
+  }
+  Scale target_scale{g_scale_x, g_scale_y};
+  REXLOG_INFO("DanteDevice: resolution scale {:.3f} x {:.3f} ({}x{}, display aspect {:.4f})",
+              g_scale_x, g_scale_y, target_scale.HostX(1280), target_scale.HostY(720),
+              scale.display_aspect);
+}
+
 void AfterSwap(const CallArgs& a, const uint8_t* base, bool log_next_frame) {
   std::lock_guard lock(g_mutex);
   if (!g_device) return;
   FlushDrawLog();
   FinishReadbacks(base);
   g_logged_run_draws = 0;
+  if (float factor = float(std::clamp(REXCVAR_GET(dante_shadow_scale), 1, 4));
+      factor != g_shadow_map_factor) {
+    g_shadow_map_factor = factor;
+    REXLOG_INFO("DanteDevice: shadow map scale {}", factor);
+  }
+  UpdateRenderScale(base);
 
   uint32_t front = a.r[1];
   uint32_t address = 0;

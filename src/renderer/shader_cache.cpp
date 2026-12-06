@@ -124,12 +124,10 @@ struct GuestShader {
 };
 
 // A translator per thread: translating is not thread-safe.
-std::unique_ptr<rg::SpirvShaderTranslator> MakeTranslator(float scale_x, float scale_y) {
+std::unique_ptr<rg::SpirvShaderTranslator> MakeTranslator() {
   auto translator =
       std::make_unique<rg::SpirvShaderTranslator>(TranslatorFeatures(), false, false, false);
-  if (scale_x != 1.0f || scale_y != 1.0f) {
-    translator->SetFractionalDrawResolutionScale(scale_x, scale_y);
-  }
+  translator->SetDynamicDrawResolutionScale(true);
   return translator;
 }
 
@@ -142,9 +140,7 @@ uint64_t ShaderKey(uint64_t ucode_hash, uint64_t modification) {
 struct ShaderCache::Impl {
   dl::IRenderDevice* device;
   PipelineStorage* storage = nullptr;
-  float scale_x, scale_y;
-  Impl(float scale_x, float scale_y)
-      : scale_x(scale_x), scale_y(scale_y), translator(MakeTranslator(scale_x, scale_y)) {}
+  Impl() : translator(MakeTranslator()) {}
 
   std::unique_ptr<rg::SpirvShaderTranslator> translator;
   rex::string::StringBuffer disasm_buffer;
@@ -213,8 +209,7 @@ struct ShaderCache::Impl {
   }
 };
 
-ShaderCache::ShaderCache(dl::IRenderDevice* device, float scale_x, float scale_y)
-    : impl_(std::make_unique<Impl>(scale_x, scale_y)) {
+ShaderCache::ShaderCache(dl::IRenderDevice* device) : impl_(std::make_unique<Impl>()) {
   impl_->device = device;
 }
 
@@ -316,7 +311,7 @@ void ShaderCache::Precompile(const std::vector<StoredShader>& shaders,
     const StoredShader& stored = shaders[i];
     auto it = variants.find(stored.hash);
     if (it == variants.end() || m.shaders.count(stored.hash)) return;
-    if (!translators[thread]) translators[thread] = MakeTranslator(m.scale_x, m.scale_y);
+    if (!translators[thread]) translators[thread] = MakeTranslator();
     GuestShader& entry = built[i];
     entry.shader =
         std::make_unique<rg::SpirvShader>(rg::xenos::ShaderType(stored.type), stored.hash,

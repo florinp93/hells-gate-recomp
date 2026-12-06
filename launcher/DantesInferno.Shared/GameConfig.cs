@@ -149,8 +149,14 @@ namespace DantesInferno
 
         public int AnisotropicOverride
         {
-            get { return Get("anisotropic_override", -1); }
-            set { Set("anisotropic_override", Math.Max(-1, Math.Min(16, value))); }
+            get
+            {
+                int value = Get("anisotropic_override", -1);
+                if (value == 16) return 5;
+                if (value == 8) return 4;
+                return Math.Max(-1, Math.Min(5, value));
+            }
+            set { Set("anisotropic_override", Math.Max(-1, Math.Min(5, value))); }
         }
 
         // Shadow map resolution relative to the frame's: 1, 2 or 4.

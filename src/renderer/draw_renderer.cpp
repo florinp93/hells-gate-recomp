@@ -801,6 +801,10 @@ bool DrawRenderer::DrawUnchecked(const rg::RegisterFile& regs, const TranslatedS
   // Uploaded after the textures are bound (textures_resolution_scaled).
   Translator::SystemConstants sc;
   std::memset(&sc, 0, sizeof(sc));
+  sc.resolution_scale_x = targets.scale_x;
+  sc.resolution_scale_y = targets.scale_y;
+  sc.resolution_scale_reciprocal_x = 1.0f / targets.scale_x;
+  sc.resolution_scale_reciprocal_y = 1.0f / targets.scale_y;
   {
     auto vte = regs.Get<reg::PA_CL_VTE_CNTL>();
     auto colorcontrol = regs.Get<reg::RB_COLORCONTROL>();

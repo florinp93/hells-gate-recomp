@@ -14,6 +14,7 @@
 #include "session_info.h"
 #include "timer_resolution.h"
 #include "user_paths.h"
+#include "video_menu.h"
 
 #include <rex/chrono/clock.h>
 #include <rex/cvar.h>
@@ -92,6 +93,7 @@ class DantesInfernoApp : public rex::ReXApp {
 
   void OnConfigurePaths(rex::PathConfig& paths) override {
     user_paths::Configure(paths);
+    config_path_for_menu_ = paths.config_path;
     if (!paths.game_data_root.empty()) return;
 
     std::error_code config_ec;
@@ -362,6 +364,16 @@ class DantesInfernoApp : public rex::ReXApp {
 
     rex::ui::RegisterBind("bind_exit_game", "Alt+F4", "Exit game to desktop",
                           [this] { app_context().RequestDeferredQuit(); });
+    video_menu::Configure(
+        config_path_for_menu_,
+        {[this](std::function<void()> fn) { app_context().CallInUIThread(std::move(fn)); },
+         [this](bool on) {
+           if (on && !fps_overlay_) {
+             CreateFpsOverlay();
+           } else if (!on) {
+             fps_overlay_.reset();
+           }
+         }});
     menu_hooks::SetQuitToDesktopHandler([this] {
       app_context().CallInUIThread([this] {
         if (window()) window()->RequestClose();
@@ -656,4 +668,5 @@ class DantesInfernoApp : public rex::ReXApp {
   std::atomic<bool> overlay_frame_pending_{false};
   std::atomic<bool> shutting_down_{false};
   bool saved_vsync_ = true;
+  std::filesystem::path config_path_for_menu_;
 };

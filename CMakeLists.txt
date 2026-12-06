@@ -40,10 +40,14 @@ endif()
 set(DANTESINFERNO_SOURCES
     src/main.cpp
     src/animation_hooks.cpp
+    src/asset_hooks.cpp
+    src/audio_hooks.cpp
     src/damage_hooks.cpp
     src/frame_rate_hooks.cpp
     src/memory_hooks.cpp
     src/menu_hooks.cpp
+    src/movie_hooks.cpp
+    src/video_menu.cpp
     src/timer_resolution.cpp
     src/user_paths.cpp
     src/overlay/achievement_sound.cpp
