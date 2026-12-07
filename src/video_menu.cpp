@@ -193,8 +193,8 @@ void BuildSettings() {
     Setting s;
     s.label = "Aspect Ratio";
     const std::vector<std::pair<std::string, double>> aspects = {
-        {"Auto", 0.0}, {"4:3", 4.0 / 3.0}, {"16:9", 16.0 / 9.0}, {"21:9", 64.0 / 27.0},
-        {"32:9", 32.0 / 9.0}};
+        {"Auto", 0.0},        {"4:3", 4.0 / 3.0},   {"16:10", 1.6},
+        {"16:9", 16.0 / 9.0}, {"21:9", 64.0 / 27.0}, {"32:9", 32.0 / 9.0}};
     std::vector<double> values;
     for (const auto& [name, value] : aspects) {
       s.options.push_back({name});

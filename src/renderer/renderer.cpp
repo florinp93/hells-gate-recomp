@@ -85,8 +85,8 @@ REXCVAR_DEFINE_INT32(dante_resolution_scale, 1, "Graphics",
 
 REXCVAR_DEFINE_STRING(dante_resolution, "", "Graphics",
                       "renderer=dante: render resolution, 'WxH' (e.g. 1920x1080, 3440x1440) or "
-                      "'auto' (window size). Wider than 16:9 sets the game's display aspect. "
-                      "Overrides dante_resolution_scale");
+                      "'auto' (window size). Any aspect other than 16:9 sets the game's display "
+                      "aspect. Overrides dante_resolution_scale");
 
 REXCVAR_DEFINE_INT32(dante_shadow_scale, 2, "Graphics",
                      "renderer=dante: shadow map resolution relative to the frame's (1 = "
@@ -258,9 +258,9 @@ struct RenderScale {
 // the picture fills the largest box of that aspect within the resolution.
 // 4:3 (or narrower) uses the game's own standard-definition mode, chosen from
 // a 640x480 video mode: UI laid out for 4:3, 3D still rendered into the 16:9
-// 1280x720 targets and squeezed to 4:3 like the console's scaler. Wider than
-// 16:9 sets the game's display aspect. Both are rendered anamorphically.
-// Aspects between 4:3 and 16:9 stay 16:9, letterboxed.
+// 1280x720 targets and squeezed to 4:3 like the console's scaler. Any other
+// non-16:9 aspect (such as 16:10, 21:9, 32:9) sets the game's display aspect
+// and renders anamorphically to fill the full box without letterboxing.
 RenderScale ComputeRenderScale(rex::ui::Window* window, double aspect) {
   std::string mode = REXCVAR_GET(dante_resolution);
   uint32_t width = 0, height = 0;
@@ -287,9 +287,13 @@ RenderScale ComputeRenderScale(rex::ui::Window* window, double aspect) {
     scale.y = std::max(1.0f, box_height(4.0 / 3.0) / 720.0f);
     scale.x = std::max(1.0f, scale.y * 0.75f);
     scale.display_aspect = 4.0 / 3.0;
-  } else if (aspect > 16.0 / 9.0 + 0.01) {
+  } else if (std::abs(aspect - 16.0 / 9.0) > 0.01) {
     scale.y = std::max(1.0f, box_height(aspect) / 720.0f);
-    scale.x = std::max(1.0f, float(720.0 * scale.y * aspect) / 1280.0f);
+    scale.x = float(720.0 * scale.y * aspect) / 1280.0f;
+    if (scale.x < 1.0f) {
+      scale.y /= scale.x;
+      scale.x = 1.0f;
+    }
     scale.display_aspect = aspect;
   } else {
     scale.x = scale.y = std::max(1.0f, box_height(16.0 / 9.0) / 720.0f);
@@ -301,6 +305,7 @@ constexpr uint32_t kGuestDisplayAspect = 0x82C9873C;
 
 rex::ui::Window* g_window = nullptr;
 RenderScale g_render_scale;
+std::atomic<bool> g_standard_definition{false};
 std::string g_scale_resolution;
 double g_scale_aspect_setting = 0.0;
 double g_requested_aspect = 0.0;
@@ -312,7 +317,7 @@ void SetStartupModeFlags(const RenderScale& scale) {
     rex::cvar::SetFlagByName("video_mode_height", "480");
   }
   rex::cvar::SetFlagByName("ultrawide_target_aspect",
-                           scale.display_aspect > 16.0 / 9.0 + 0.01
+                           std::abs(scale.display_aspect - 16.0 / 9.0) > 0.01
                                ? fmt::format("{:.4f}", scale.display_aspect)
                                : std::string("0"));
 }
@@ -1491,6 +1496,7 @@ bool Start(rex::ui::Window* window, const std::filesystem::path& cache_dir, std:
   RenderScale scale = ComputeRenderScale(window, g_requested_aspect);
   SetStartupModeFlags(scale);
   g_render_scale = scale;
+  g_standard_definition = scale.standard_definition;
   RememberScaleInputs();
   device->SetDisplayAspect(scale.display_aspect, true);
   g_device = std::move(device);
@@ -2096,6 +2102,8 @@ void AfterSwap(const CallArgs& a, const uint8_t* base, bool log_next_frame) {
   }
   RequestOverlayFrame();
 }
+
+bool StandardDefinitionMode() { return g_standard_definition; }
 
 PresentCount PresentedFrames() {
   std::lock_guard lock(g_present_mutex);

@@ -100,6 +100,8 @@ struct PresentCount {
 };
 PresentCount PresentedFrames();
 
+bool StandardDefinitionMode();
+
 // log_next_frame: write the next frame's events as NATIVE-RT lines.
 void AfterSwap(const CallArgs& args, const uint8_t* base, bool log_next_frame);
 
