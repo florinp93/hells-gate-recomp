@@ -169,9 +169,10 @@ inline std::string Sha1(const std::filesystem::path&) { return "unknown"; }
 
 #endif
 
-inline void LogGameFiles(const std::filesystem::path& game_data_root) {
+inline void LogGameFiles(const std::filesystem::path& game_data_root,
+                         const std::filesystem::path& title_update_dir) {
   REXLOG_INFO("SESSION: default.xex SHA-1 {}, default.xexp SHA-1 {}",
-              Sha1(game_data_root / "default.xex"), Sha1(game_data_root / "default.xexp"));
+              Sha1(game_data_root / "default.xex"), Sha1(title_update_dir / "default.xexp"));
 }
 
 }  // namespace crash_log

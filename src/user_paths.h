@@ -1,4 +1,5 @@
-// Where saves and the cache live: next to the game with portable.txt there,
+// Where saves and the cache live: RecompLauncher's data folder when it
+// starts the game, next to the game with portable.txt there,
 // otherwise Documents, or %LOCALAPPDATA% when Windows' Controlled Folder
 // Access keeps the game out of Documents.
 

@@ -19,6 +19,8 @@
 #include <rex/chrono/clock.h>
 #include <rex/cvar.h>
 #include <rex/filesystem.h>
+#include <rex/filesystem/devices/host_path_device.h>
+#include <rex/filesystem/vfs.h>
 #include <rex/graphics/command_processor.h>
 #include <rex/graphics/graphics_system.h>
 #include <rex/input/flags.h>
@@ -82,6 +84,25 @@ REXCVAR_DEFINE_STRING(dlc_source_path, "dlc", "Content",
                       "Folder scanned for DLC packages to auto-install on launch. "
                       "If empty or missing, the game runs without DLC.");
 
+REXCVAR_DEFINE_STRING(game, "", "Content",
+                      "Folder with your extracted Xbox 360 game files (default.xex), for "
+                      "launchers and scripts. Same as --game_data_root, and when that folder has "
+                      "no Title Update the game reads the bundled one in tu/.");
+
+namespace {
+
+// The game cannot start without TU2 next to default.xex. The release keeps a copy in tu/ for
+// this; with --game the game reads it from there and never writes into the game folder.
+std::filesystem::path BundledTitleUpdate(const std::filesystem::path& game_dir) {
+  std::error_code ec;
+  if (std::filesystem::exists(game_dir / "default.xexp", ec)) return {};
+  auto tu_dir = rex::filesystem::GetExecutableFolder() / "tu";
+  if (!std::filesystem::is_regular_file(tu_dir / "default.xexp", ec)) return {};
+  return tu_dir;
+}
+
+}  // namespace
+
 class DantesInfernoApp : public rex::ReXApp {
  public:
   using rex::ReXApp::ReXApp;
@@ -94,6 +115,15 @@ class DantesInfernoApp : public rex::ReXApp {
   void OnConfigurePaths(rex::PathConfig& paths) override {
     user_paths::Configure(paths);
     config_path_for_menu_ = paths.config_path;
+
+    std::string game_arg = REXCVAR_GET(game);
+    if (!game_arg.empty()) {
+      std::filesystem::path game_dir(std::u8string(game_arg.begin(), game_arg.end()));
+      paths.game_data_root = game_dir;
+      title_update_dir_ = BundledTitleUpdate(game_dir);
+      return;
+    }
+
     if (!paths.game_data_root.empty()) return;
 
     std::error_code config_ec;
@@ -259,9 +289,24 @@ class DantesInfernoApp : public rex::ReXApp {
     }
   }
 
+  // The SDK loads the Title Update as game:\default.xexp. game: turns into Partition1 first,
+  // and this link then sends that one file to tu/, mounted read-only.
+  void OnLoadXexImage(std::string& xex_image) override {
+    (void)xex_image;
+    if (title_update_dir_.empty()) return;
+    auto* vfs = runtime()->file_system();
+    auto device = std::make_unique<rex::filesystem::HostPathDevice>("\\Device\\TitleUpdate",
+                                                                    title_update_dir_, true);
+    if (!device->Initialize() || !vfs->RegisterDevice(std::move(device))) return;
+    vfs->RegisterSymbolicLink("\\Device\\Harddisk0\\Partition1\\default.xexp",
+                              "\\Device\\TitleUpdate\\default.xexp");
+    REXLOG_INFO("Title Update: {}", path_util::Utf8(title_update_dir_ / "default.xexp"));
+  }
+
   void OnPostSetup() override {
     session_info::Log();
-    crash_log::LogGameFiles(game_data_root());
+    crash_log::LogGameFiles(game_data_root(),
+                            title_update_dir_.empty() ? game_data_root() : title_update_dir_);
     if (auto* input = dynamic_cast<rex::input::InputSystem*>(runtime()->input_system())) {
       input->SetDeviceAssignment(std::make_unique<rex::input::SharedAssignment>());
     }
@@ -669,4 +714,6 @@ class DantesInfernoApp : public rex::ReXApp {
   std::atomic<bool> shutting_down_{false};
   bool saved_vsync_ = true;
   std::filesystem::path config_path_for_menu_;
+  // tu/ when --game names a folder without default.xexp (BundledTitleUpdate).
+  std::filesystem::path title_update_dir_;
 };

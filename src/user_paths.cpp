@@ -6,6 +6,7 @@
 #include <rex/logging/macros.h>
 
 #include <cstdlib>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -42,12 +43,34 @@ bool IsWritableFolder(const std::filesystem::path& dir) {
 }  // namespace
 
 void Configure(rex::PathConfig& paths) {
+  // RecompLauncher passes the folder it keeps with the game: settings, logs,
+  // saves and the cache all go there, unless an option names another place.
+#ifdef _WIN32
+  const wchar_t* launcher_env = _wgetenv(L"RECOMPLAUNCHER_DATA");
+#else
+  const char* launcher_env = std::getenv("RECOMPLAUNCHER_DATA");
+#endif
+  std::filesystem::path launcher_data;
+  if (launcher_env && *launcher_env) {
+    launcher_data = launcher_env;
+    const auto name = paths.config_path.stem().string();
+    paths.config_path = launcher_data / paths.config_path.filename();
+    if (rex::cvar::Query<std::string>("log_file").empty()) {
+      char stamp[32];
+      const std::time_t now = std::time(nullptr);
+      std::strftime(stamp, sizeof(stamp), "%Y%m%d-%H%M%S", std::localtime(&now));
+      rex::cvar::SetFlagByName("log_file", path_util::Utf8(launcher_data / "logs" /
+                                                         (name + "_" + stamp + ".log")));
+    }
+  }
   if (!rex::cvar::Query<std::string>("user_data_root").empty()) return;
   const bool own_cache = rex::cvar::Query<std::string>("cache_root").empty();
   const auto exe_dir = rex::filesystem::GetExecutableFolder();
   std::error_code ec;
   std::filesystem::path user_dir;
-  if (std::filesystem::exists(exe_dir / kPortableMarker, ec)) {
+  if (!launcher_data.empty()) {
+    user_dir = launcher_data;
+  } else if (std::filesystem::exists(exe_dir / kPortableMarker, ec)) {
     user_dir = exe_dir / "userdata";
     g_choice = Choice::kPortable;
   } else if (!IsWritableFolder(paths.user_data_root)) {

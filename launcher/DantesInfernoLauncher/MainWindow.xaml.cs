@@ -42,7 +42,13 @@ namespace DantesInferno.Launcher
             ApplyLocalization();
             RefreshPlayStatus();
             RefreshDlcStatus();
-            if (!_autoPlay)
+            // RecompLauncher installs and updates the game itself.
+            if (Environment.GetEnvironmentVariable("RECOMPLAUNCHER") == "1")
+            {
+                CheckUpdatesButton.Visibility = Visibility.Collapsed;
+                UpdateStatusText.Text = "RecompLauncher keeps the game up to date.";
+            }
+            else if (!_autoPlay)
                 CheckForUpdatesOnStartup();
             RefreshSettingsSummary();
             Closing += (s, e) => AutoSave();
