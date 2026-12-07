@@ -8,7 +8,7 @@
 namespace renderer {
 
 void ConfigureSyncOnlyGpu() {}
-bool Start(rex::ui::Window*, const std::filesystem::path&) { return false; }
+bool Start(rex::ui::Window*, const std::filesystem::path&, std::string&) { return false; }
 PrecompileStatus GetPrecompileStatus() { return {}; }
 bool RunWhenPrecompiled(std::function<void()>) { return false; }
 void Stop() {}

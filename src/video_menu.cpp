@@ -10,7 +10,7 @@
 #include <rex/system/xmemory.h>
 #include <toml++/toml.hpp>
 
-#include <windows.h>
+#include <SDL3/SDL_video.h>
 
 #include <algorithm>
 #include <array>
@@ -84,14 +84,12 @@ std::set<uint32_t> g_video_screens;
 
 Display QueryDisplay() {
   Display d;
-  DEVMODEW mode{};
-  mode.dmSize = sizeof(mode);
-  if (EnumDisplaySettingsW(nullptr, ENUM_CURRENT_SETTINGS, &mode)) {
-    if (mode.dmPelsWidth && mode.dmPelsHeight) {
-      d.width = int(mode.dmPelsWidth);
-      d.height = int(mode.dmPelsHeight);
+  if (const SDL_DisplayMode* mode = SDL_GetDesktopDisplayMode(SDL_GetPrimaryDisplay())) {
+    if (mode->w > 0 && mode->h > 0) {
+      d.width = mode->w;
+      d.height = mode->h;
     }
-    if (mode.dmDisplayFrequency > 1) d.refresh = int(mode.dmDisplayFrequency);
+    if (mode->refresh_rate > 1.0f) d.refresh = int(std::lround(mode->refresh_rate));
   }
   return d;
 }
@@ -99,7 +97,7 @@ Display QueryDisplay() {
 std::string Resolution(int w, int h) { return std::to_string(w) + "x" + std::to_string(h); }
 
 bool ParseResolution(const std::string& text, int& w, int& h) {
-  return sscanf_s(text.c_str(), "%dx%d", &w, &h) == 2 && w >= 320 && h >= 320;
+  return std::sscanf(text.c_str(), "%dx%d", &w, &h) == 2 && w >= 320 && h >= 320;
 }
 
 void RunOnUiThread(std::function<void()> fn) {

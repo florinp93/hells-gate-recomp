@@ -317,7 +317,7 @@ index 352af67..8ed079a 100644
    ucontext_t context_{};
    std::vector<uint8_t> stack_;
 diff --git a/include/rex/ui/presenter.h b/include/rex/ui/presenter.h
-index 18aea5a..cb3145f 100644
+index 18aea5a..cc04b1a 100644
 --- a/include/rex/ui/presenter.h
 +++ b/include/rex/ui/presenter.h
 @@ -214,6 +214,12 @@ class Presenter {
@@ -390,9 +390,9 @@ index 18aea5a..cb3145f 100644
  #endif
  
    struct GuestOutputPaintFlow {
-@@ -570,6 +594,60 @@ class Presenter {
-     return -1.0f / (8.0f - 3.0f * sharpness);
-   }
+@@ -564,6 +588,60 @@ class Presenter {
+     }
+   };
  
 +  struct SgsrConstants {
 +    int32_t output_offset[2];
@@ -448,9 +448,9 @@ index 18aea5a..cb3145f 100644
 +    }
 +  };
 +
-   struct CasSharpenConstants {
-     int32_t output_offset[2];
-     float sharpness_post_setup;
+ #if defined(REX_HAS_FIDELITYFX_SDK)
+   static constexpr float CalculateCasPostSetupSharpness(float sharpness) {
+     // CasSetup const1.x.
 @@ -691,6 +769,9 @@ class Presenter {
    // possible to leave the consumer critical section earlier. Also, the guest
    // output paint configuration is passed explicitly too so calling this
