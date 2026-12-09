@@ -5806,10 +5806,21 @@ index fa2ef60..7ba86a8 100644
  REXCVAR_DECLARE(std::string, video_driver);
  
 diff --git a/src/audio/audio_system.cpp b/src/audio/audio_system.cpp
-index 7a711a8..1eef389 100644
+index 7a711a8..66e080a 100644
 --- a/src/audio/audio_system.cpp
 +++ b/src/audio/audio_system.cpp
-@@ -25,7 +25,7 @@
+@@ -9,6 +9,10 @@
+  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
+  */
+ 
++#include <algorithm>
++#include <chrono>
++#include <thread>
++
+ #include <rex/assert.h>
+ #include <rex/audio/audio_driver.h>
+ #include <rex/audio/audio_system.h>
+@@ -25,7 +29,7 @@
  #include <rex/cvar.h>
  
  REXCVAR_DEFINE_INT32(
@@ -5818,7 +5829,18 @@ index 7a711a8..1eef389 100644
      "Max buffered audio frames (range 4-64). Lower reduces latency but may cause stuttering.");
  
  // As with normal Microsoft, there are like twelve different ways to access
-@@ -129,8 +129,6 @@ void AudioSystem::WorkerThreadMain() {
+@@ -102,6 +106,10 @@ void AudioSystem::WorkerThreadMain() {
+ 
+   // Main run loop.
+   uint32_t diag_pump_count = 0;
++  // Space audio callbacks slightly under one frame apart so burst semaphore
++  // releases from host audio backends don't starve or race guest callbacks.
++  constexpr auto kCallbackSpacing = std::chrono::microseconds(256 * 1000000 / 48000 * 9 / 10);
++  auto next_callback = std::chrono::steady_clock::now();
+   while (worker_running_) {
+     // These handles signify the number of submitted samples. Once we reach
+     // 64 samples, we wait until our audio backend releases a semaphore
+@@ -129,17 +137,43 @@ void AudioSystem::WorkerThreadMain() {
        continue;
      }
  
@@ -5827,7 +5849,48 @@ index 7a711a8..1eef389 100644
      if (result.first == rex::thread::WaitResult::kSuccess) {
        auto index = result.second;
  
-@@ -155,18 +153,11 @@ void AudioSystem::WorkerThreadMain() {
+-      auto global_lock = global_critical_region_.Acquire();
+-      uint32_t client_callback = clients_[index].callback;
+-      uint32_t client_callback_arg = clients_[index].wrapped_callback_arg;
+-      global_lock.unlock();
++      std::this_thread::sleep_until(next_callback);
++      next_callback =
++          std::max(next_callback, std::chrono::steady_clock::now()) + kCallbackSpacing;
++      if (!worker_running_) {
++        break;
++      }
++
++      uint32_t client_callback = 0;
++      uint32_t client_callback_arg = 0;
++      bool registered_active = false;
++      {
++        auto global_lock = global_critical_region_.Acquire();
++        if (clients_[index].in_use && clients_[index].callback) {
++          client_callback = clients_[index].callback;
++          client_callback_arg = clients_[index].wrapped_callback_arg;
++          std::lock_guard<std::mutex> cb_lock(active_callback_mutex_);
++          active_callback_index_ = index;
++          registered_active = true;
++        }
++      }
+ 
+       if (client_callback) {
++        struct ActiveCallbackGuard {
++          AudioSystem* self;
++          bool active;
++          ~ActiveCallbackGuard() {
++            if (active) {
++              std::lock_guard<std::mutex> cb_lock(self->active_callback_mutex_);
++              self->active_callback_index_ = kMaximumClientCount;
++              self->active_callback_cv_.notify_all();
++            }
++          }
++        } active_guard{this, registered_active};
++
+         if (diag_pump_count < 10) {
+           REXAPU_DEBUG("AudioWorker: dispatching callback {:08X} with arg {:08X} for client {}",
+                        client_callback, client_callback_arg, index);
+@@ -155,18 +189,11 @@ void AudioSystem::WorkerThreadMain() {
        } else {
          REXAPU_DEBUG("AudioWorker: semaphore signaled for client {} but callback is 0", index);
        }
@@ -5846,6 +5909,83 @@ index 7a711a8..1eef389 100644
    }
    worker_running_ = false;
  
+@@ -213,6 +240,11 @@ void AudioSystem::Shutdown() {
+     }
+     worker_thread_.reset();
+   }
++  {
++    std::lock_guard<std::mutex> cb_lock(active_callback_mutex_);
++    active_callback_index_ = kMaximumClientCount;
++    active_callback_cv_.notify_all();
++  }
+ 
+   // Destroy all active client drivers (closes SDL audio devices, stopping
+   // callback threads) before the semaphores they reference are destroyed.
+@@ -272,18 +304,48 @@ void AudioSystem::SubmitFrame(size_t index, uint32_t samples_ptr) {
+ 
+   auto global_lock = global_critical_region_.Acquire();
+   assert_true(index < kMaximumClientCount);
+-  assert_true(clients_[index].driver != NULL);
++  if (!clients_[index].driver) {
++    return;
++  }
+   (clients_[index].driver)->SubmitFrame(samples_ptr);
+ }
+ 
+ void AudioSystem::UnregisterClient(size_t index) {
+   SCOPE_profile_cpu_f("apu");
+ 
+-  auto global_lock = global_critical_region_.Acquire();
+-  assert_true(index < kMaximumClientCount);
+-  DestroyDriver(clients_[index].driver);
+-  memory()->SystemHeapFree(clients_[index].wrapped_callback_arg);
+-  clients_[index] = {nullptr, 0, 0, 0, false};
++  AudioDriver* driver = nullptr;
++  uint32_t wrapped_arg = 0;
++  bool on_worker_thread = false;
++  {
++    auto global_lock = global_critical_region_.Acquire();
++    assert_true(index < kMaximumClientCount);
++    if (!clients_[index].in_use) {
++      return;
++    }
++    driver = clients_[index].driver;
++    wrapped_arg = clients_[index].wrapped_callback_arg;
++    // Clear callback/driver immediately while keeping in_use=true so no new
++    // callbacks or RegisterClient calls reuse this slot before teardown ends.
++    clients_[index].driver = nullptr;
++    clients_[index].callback = 0;
++    clients_[index].callback_arg = 0;
++    clients_[index].wrapped_callback_arg = 0;
++    on_worker_thread =
++        worker_thread_ && system::XThread::IsInThread(worker_thread_.get());
++  }
++
++  if (!on_worker_thread) {
++    std::unique_lock<std::mutex> cb_lock(active_callback_mutex_);
++    active_callback_cv_.wait(
++        cb_lock, [&] { return !worker_running_ || active_callback_index_ != index; });
++  }
++
++  if (driver) {
++    DestroyDriver(driver);
++  }
++  if (wrapped_arg) {
++    memory()->SystemHeapFree(wrapped_arg);
++  }
+ 
+   // Drain the semaphore of its count.
+   auto client_semaphore = client_semaphores_[index].get();
+@@ -292,6 +354,9 @@ void AudioSystem::UnregisterClient(size_t index) {
+     wait_result = rex::thread::Wait(client_semaphore, false, std::chrono::milliseconds(0));
+   } while (wait_result == rex::thread::WaitResult::kSuccess);
+   assert_true(wait_result == rex::thread::WaitResult::kTimeout);
++
++  auto global_lock = global_critical_region_.Acquire();
++  clients_[index].in_use = false;
+ }
+ 
+ bool AudioSystem::Save(stream::ByteStream* stream) {
 diff --git a/src/audio/sdl/sdl_audio_driver.cpp b/src/audio/sdl/sdl_audio_driver.cpp
 index 20a2cd8..a6bf1be 100644
 --- a/src/audio/sdl/sdl_audio_driver.cpp
@@ -6271,3 +6411,285 @@ index a0a178d..1495b72 100644
  
    switch (level) {
      case AV_LOG_ERROR:
+diff --git a/include/rex/audio/audio_system.h b/include/rex/audio/audio_system.h
+index 33fd32c..dbbb1a6 100644
+--- a/include/rex/audio/audio_system.h
++++ b/include/rex/audio/audio_system.h
+@@ -12,6 +12,8 @@
+ #pragma once
+ 
+ #include <atomic>
++#include <condition_variable>
++#include <mutex>
+ #include <queue>
+ 
+ #include <rex/kernel.h>
+@@ -96,6 +98,10 @@ class AudioSystem : public system::IAudioSystem {
+   bool paused_ = false;
+   rex::thread::Fence pause_fence_;
+   std::unique_ptr<rex::thread::Event> resume_event_;
++
++  std::mutex active_callback_mutex_;
++  std::condition_variable active_callback_cv_;
++  size_t active_callback_index_ = kMaximumClientCount;
+ };
+ 
+ }  // namespace rex::audio
+diff --git a/src/core/exception_handler_posix.cpp b/src/core/exception_handler_posix.cpp
+index 8b1c76a..92801fc 100644
+--- a/src/core/exception_handler_posix.cpp
++++ b/src/core/exception_handler_posix.cpp
+@@ -21,8 +21,11 @@
+ 
+ #include <signal.h>
+ 
++#include <atomic>
+ #include <cstdint>
++#include <cstdio>
+ #include <cstring>
++#include <dlfcn.h>
+ 
+ #include <rex/assert.h>
+ #include <rex/logging.h>
+@@ -417,6 +420,50 @@ static void ExceptionHandlerCallback(int signal_number, siginfo_t* signal_info,
+       return;
+     }
+   }
++
++  // No handler claimed the fault. Returning without restoring would re-execute
++  // the faulting instruction forever (a silent hang at 100% CPU). Log once and
++  // hand the signal back to the previous handler.
++  {
++    static std::atomic<int> unhandled_reports{0};
++    if (unhandled_reports.fetch_add(1) < 3) {
++      uint64_t pc = 0;
++      uint64_t lr = 0;
++#if REX_ARCH_AMD64
++      pc = thread_context.rip;
++#elif REX_ARCH_ARM64
++      pc = thread_context.pc;
++      lr = thread_context.x[30];
++#endif
++      auto describe = [](uint64_t a, char* out, size_t n) {
++        Dl_info d{};
++        if (a && dladdr(reinterpret_cast<void*>(a), &d) && d.dli_fname) {
++          const char* b = std::strrchr(d.dli_fname, '/');
++          std::snprintf(out, n, "%s+0x%llx %s", b ? b + 1 : d.dli_fname,
++                        static_cast<unsigned long long>(a - reinterpret_cast<uint64_t>(d.dli_fbase)),
++                        d.dli_sname ? d.dli_sname : "");
++        } else {
++          std::snprintf(out, n, "0x%llx", static_cast<unsigned long long>(a));
++        }
++      };
++      char pcs[256], lrs[256];
++      describe(pc, pcs, sizeof(pcs));
++      describe(lr & 0x7FFFFFFFFFull, lrs, sizeof(lrs));
++      REXLOG_ERROR("UNHANDLED HOST FAULT signal {} addr {:016X} pc {} lr {}", signal_number,
++                   reinterpret_cast<uint64_t>(signal_info->si_addr), pcs, lrs);
++      rex::FlushLogging();
++    }
++    struct sigaction* original = &original_sigsegv_handler_;
++    if (signal_number == SIGILL) {
++      original = &original_sigill_handler_;
++    }
++#if REX_PLATFORM_MAC
++    else if (signal_number == SIGBUS) {
++      original = &original_sigbus_handler_;
++    }
++#endif
++    sigaction(signal_number, original, nullptr);
++  }
+ }
+ 
+ void ExceptionHandler::Install(Handler fn, void* data) {
+diff --git a/src/core/threading_posix.cpp b/src/core/threading_posix.cpp
+index 9ac8d15..5e37ccc 100644
+--- a/src/core/threading_posix.cpp
++++ b/src/core/threading_posix.cpp
+@@ -335,14 +335,27 @@ class PosixConditionBase {
+                         ? std::chrono::steady_clock::time_point::max()
+                         : start_time + timeout;
+ 
++    // Register before the first check so a signal racing with it bumps the
++    // generation (see NotifyWaiters).
++    multi_waiters_.fetch_add(1);
++    struct MultiWaiterGuard {
++      ~MultiWaiterGuard() { multi_waiters_.fetch_sub(1); }
++    } multi_waiter_guard;
++
++    std::vector<std::unique_lock<std::mutex>> locks;
++    locks.reserve(handles.size());
++
+     while (true) {
++      uint64_t generation;
++      {
++        std::lock_guard<std::mutex> lock(multi_wait_mutex_);
++        generation = multi_wait_generation_;
++      }
++
+       size_t first_signaled = std::numeric_limits<size_t>::max();
+       bool condition_met = false;
+       bool all_locked = true;
+ 
+-      std::vector<std::unique_lock<std::mutex>> locks;
+-      locks.reserve(handles.size());
+-
+       for (size_t i = 0; i < handles.size(); ++i) {
+ #if REX_PLATFORM_LINUX
+         auto native_mutex = static_cast<pthread_mutex_t*>(handles[i]->mutex_.native_handle());
+@@ -411,13 +424,11 @@ class PosixConditionBase {
+         return std::make_pair<WaitResult, size_t>(WaitResult::kTimeout, 0);
+       }
+ 
+-      if (timeout == std::chrono::milliseconds::max()) {
+-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+-      } else {
+-        auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(end_time - now);
+-        auto sleep_time = std::min(remaining, std::chrono::milliseconds(1));
+-        std::this_thread::sleep_for(sleep_time);
+-      }
++      // Sleep until any handle changes state or the deadline passes.
++      auto wake_time = std::min(end_time, now + std::chrono::milliseconds(10));
++      std::unique_lock<std::mutex> lock(multi_wait_mutex_);
++      multi_wait_cond_.wait_until(lock, wake_time,
++                                  [&] { return multi_wait_generation_ != generation; });
+     }
+   }
+ 
+@@ -428,8 +439,28 @@ class PosixConditionBase {
+  protected:
+   inline virtual bool signaled() const = 0;
+   inline virtual void post_execution() = 0;
++
++  // Wakes Wait() on this handle and every WaitMultiple(). Call with mutex_
++  // held, right after the handle may have become signaled.
++  void NotifyWaiters() {
++    cond_.notify_all();
++    if (multi_waiters_.load() != 0) {
++      {
++        std::lock_guard<std::mutex> lock(multi_wait_mutex_);
++        ++multi_wait_generation_;
++      }
++      multi_wait_cond_.notify_all();
++    }
++  }
++
+   std::condition_variable cond_;
+   std::mutex mutex_;
++
++  // Shared by all handles so WaitMultiple() can block on one condition.
++  static inline std::mutex multi_wait_mutex_;
++  static inline std::condition_variable multi_wait_cond_;
++  static inline uint64_t multi_wait_generation_ = 0;  // Protected by multi_wait_mutex_
++  static inline std::atomic<uint32_t> multi_waiters_{0};
+ };
+ 
+ // There really is no native POSIX handle for a single wait/signal construct
+@@ -449,7 +480,7 @@ class PosixCondition<Event> : public PosixConditionBase {
+   bool Signal() override {
+     auto lock = std::unique_lock<std::mutex>(mutex_);
+     signal_ = true;
+-    cond_.notify_all();
++    NotifyWaiters();
+     return true;
+   }
+ 
+@@ -486,7 +517,7 @@ class PosixCondition<Semaphore> : public PosixConditionBase {
+       *out_previous_count = count_;
+     }
+     count_ += release_count;
+-    cond_.notify_all();
++    NotifyWaiters();
+     return true;
+   }
+ 
+@@ -518,7 +549,7 @@ class PosixCondition<Mutant> : public PosixConditionBase {
+       --count_;
+       // Free to be acquired by another thread
+       if (count_ == 0) {
+-        cond_.notify_all();
++        NotifyWaiters();
+       }
+       return true;
+     }
+@@ -550,7 +581,7 @@ class PosixCondition<Timer> : public PosixConditionBase {
+   bool Signal() override {
+     std::lock_guard<std::mutex> lock(mutex_);
+     signal_ = true;
+-    cond_.notify_all();
++    NotifyWaiters();
+     return true;
+   }
+ 
+@@ -978,7 +1009,7 @@ class PosixCondition<Thread> : public PosixConditionBase {
+ 
+       exit_code_ = exit_code;
+       signaled_ = true;
+-      cond_.notify_all();
++      NotifyWaiters();
+     }
+     if (is_current_thread) {
+       pthread_exit(reinterpret_cast<void*>(exit_code));
+@@ -1448,7 +1479,7 @@ void* PosixCondition<Thread>::ThreadStartRoutine(void* parameter) {
+     std::unique_lock<std::mutex> lock(thread->handle_.mutex_);
+     thread->handle_.exit_code_ = 0;
+     thread->handle_.signaled_ = true;
+-    thread->handle_.cond_.notify_all();
++    thread->handle_.NotifyWaiters();
+   }
+ 
+   current_thread_ = nullptr;
+diff --git a/src/kernel/xboxkrnl/xboxkrnl_threading.cpp b/src/kernel/xboxkrnl/xboxkrnl_threading.cpp
+index 57fd161..44e3f91 100644
+--- a/src/kernel/xboxkrnl/xboxkrnl_threading.cpp
++++ b/src/kernel/xboxkrnl/xboxkrnl_threading.cpp
+@@ -819,6 +819,10 @@ u32 NtCancelTimer_entry(u32 timer_handle, mapped_u32 current_state_ptr) {
+ 
+ uint32_t xeKeWaitForSingleObject(void* object_ptr, uint32_t wait_reason, uint32_t processor_mode,
+                                  uint32_t alertable, uint64_t* timeout_ptr) {
++  if (!object_ptr) {
++    return X_STATUS_INVALID_PARAMETER;
++  }
++
+   auto object = XObject::GetNativeObject<XObject>(REX_KERNEL_STATE(), object_ptr);
+ 
+   if (!object) {
+@@ -838,6 +842,9 @@ uint32_t xeKeWaitForSingleObject(void* object_ptr, uint32_t wait_reason, uint32_
+ 
+ u32 KeWaitForSingleObject_entry(mapped_void object_ptr, u32 wait_reason, u32 processor_mode,
+                                 u32 alertable, mapped_u64 timeout_ptr) {
++  if (!object_ptr) {
++    return X_STATUS_INVALID_PARAMETER;
++  }
+   uint64_t timeout = timeout_ptr ? static_cast<uint64_t>(*timeout_ptr) : 0u;
+   // REXKRNL_IMPORT_TRACE("KeWaitForSingleObject", "obj={:#x} reason={} mode={} alertable={}
+   // timeout={}",
+@@ -872,10 +879,17 @@ u32 KeWaitForMultipleObjects_entry(u32 count, mapped_u32 objects_ptr, u32 wait_t
+                                    u32 wait_reason, u32 processor_mode, u32 alertable,
+                                    mapped_u64 timeout_ptr, mapped_void wait_block_array_ptr) {
+   assert_true(wait_type <= 1);
++  if (!objects_ptr && count > 0) {
++    return X_STATUS_INVALID_PARAMETER;
++  }
+ 
+   std::vector<object_ref<XObject>> objects;
+   for (uint32_t n = 0; n < count; n++) {
+-    auto object_ptr = REX_KERNEL_MEMORY()->TranslateVirtual(objects_ptr[n]);
++    uint32_t guest_object_ptr = objects_ptr[n];
++    if (!guest_object_ptr) {
++      return X_STATUS_INVALID_PARAMETER;
++    }
++    auto object_ptr = REX_KERNEL_MEMORY()->TranslateVirtual(guest_object_ptr);
+     auto object_ref = XObject::GetNativeObject<XObject>(REX_KERNEL_STATE(), object_ptr);
+     if (!object_ref) {
+       return X_STATUS_INVALID_PARAMETER;
+@@ -898,6 +912,9 @@ uint32_t xeNtWaitForMultipleObjectsEx(uint32_t count, rex::be<uint32_t>* handles
+                                       uint32_t wait_type, uint32_t wait_mode, uint32_t alertable,
+                                       uint64_t* timeout_ptr) {
+   assert_true(wait_type <= 1);
++  if (!handles && count > 0) {
++    return X_STATUS_INVALID_PARAMETER;
++  }
+ 
+   std::vector<object_ref<XObject>> objects;
+   for (uint32_t n = 0; n < count; n++) {
