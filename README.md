@@ -162,6 +162,7 @@ overwrite):
 
 ```bash
 cp dantes_inferno_manifest.toml dantes_inferno_manifest.toml.back
+cp CMakeLists.txt CMakeLists.txt.back
 chmod +x ./scripts/install_dantes_min.sh
 ./scripts/install_dantes_min.sh
 ```
@@ -170,6 +171,8 @@ chmod +x ./scripts/install_dantes_min.sh
 
 ```bash
 pwsh ./setup.ps1
+
+git clone --depth 1 --recurse-submodules https://github.com/DiligentGraphics/DiligentCore.git thirdparty/diligent-core
 ```
 
 **3. Configure and build the ReXGlue CLI.** The same configure command is
@@ -180,10 +183,13 @@ CONFIGURE=(cmake -B out/build/linux-release -G Ninja
   -DCMAKE_C_COMPILER=/usr/bin/clang-22
   -DCMAKE_CXX_COMPILER=/usr/bin/clang++-22
   "-DCMAKE_CXX_FLAGS=-stdlib=libstdc++ -I$(pwd)/thirdparty/rexglue-sdk/thirdparty/imgui -mssse3 -mavx2"
-  -DREXSDK_DIR=thirdparty/rexglue-sdk)
+  -DREXSDK_DIR=thirdparty/rexglue-sdk
+  -DDANTESINFERNO_NATIVE_RENDERER=OFF)
 
 "${CONFIGURE[@]}"
+
 cmake --build out/build/linux-release --target rexglue
+cp CMakeLists.txt.back CMakeLists.txt
 ```
 
 **4. Build the Xenos GPU plugin:**
@@ -191,6 +197,7 @@ cmake --build out/build/linux-release --target rexglue
 ```bash
 cmake --build out/build/linux-release --target rexgpu-xenos
 cp thirdparty/rexglue-sdk/out/linux-amd64/lib*.so ./out/build/linux-release/
+cp CMakeLists.txt.back CMakeLists.txt
 ```
 
 **5. Regenerate the SDK-managed project files** (`game/default.xex` must be
@@ -210,7 +217,10 @@ thirdparty/rexglue-sdk/out/linux-amd64/rexglue init \
 ```bash
 "${CONFIGURE[@]}"
 cp dantes_inferno_manifest.toml.back dantes_inferno_manifest.toml
+cp CMakeLists.txt.back CMakeLists.txt
+rm -f generated/default/codegen.stamp
 cmake --build out/build/linux-release --target dantes_inferno_codegen
+cp CMakeLists.txt.back CMakeLists.txt
 ```
 
 **7. Apply the generated-code patches:**
@@ -225,7 +235,10 @@ python3 patches/generated/apply_generated_patches.py
 "${CONFIGURE[@]}"
 cp dantes_inferno_manifest.toml.back dantes_inferno_manifest.toml
 cmake --build out/build/linux-release --target dantes_inferno
+cp dantes_inferno_manifest.toml.back dantes_inferno_manifest.toml
+cp CMakeLists.txt.back CMakeLists.txt
 rm dantes_inferno_manifest.toml.back
+rm CMakeLists.txt.back
 ```
 
 The executable is `out/build/linux-release/dantes_inferno`.
