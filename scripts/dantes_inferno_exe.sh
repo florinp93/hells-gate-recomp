@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
-# Starts the game at a frame rate matched to the display.
+# Starts the game with the native renderer, at a frame rate matched to the
+# display.
 #
-#   ./scripts/dantes_inferno_exe.sh                                 # detected
+#   ./scripts/dantes_inferno_exe.sh                                 # safe: at most the display's rate
+#   ./scripts/dantes_inferno_exe.sh --experimental                  # rounds up past the display's rate
 #   ./scripts/dantes_inferno_exe.sh --video_mode_refresh_rate=60    # manual
+#   ./scripts/dantes_inferno_exe.sh --renderer=xenos                # fallback renderer
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 export LD_LIBRARY_PATH="$PWD/thirdparty/rexglue-sdk/out/linux-amd64${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
@@ -44,30 +47,69 @@ detect_refresh() {
   echo "$hz"
 }
 
-# The game's UI runs at 60 Hz, so only multiples of 60 work (60-240): round up
-# (80 -> 120, 144 -> 180), allowing 2 Hz of slack so 59.94 stays 60.
+# to_game_rate HZ MODE: the game's UI runs at 60 Hz, so only multiples of 60
+# work (60-240).
+#   safe:          round down (80 -> 60, 144 -> 120). Above the display's rate
+#                  the driver can hold presents and slow the game down.
+#   experimental:  round up (80 -> 120, 144 -> 180).
+# Displays report e.g. 59.94 for 60, so both allow a little slack.
 to_game_rate() {
-  awk -v hz="$1" 'BEGIN {
+  awk -v hz="$1" -v mode="$2" 'BEGIN {
     if (hz == "" || hz + 0 <= 0) { print 60; exit }
-    r = int((hz - 2) / 60 + 0.999999) * 60
+    if (mode == "experimental") r = int((hz - 2) / 60 + 0.999999) * 60
+    else r = int((hz + 1) / 60) * 60
     if (r < 60) r = 60; if (r > 240) r = 240
     print r }'
 }
 
-# A --video_mode_refresh_rate given by hand is used as is.
+# --experimental is for this script only, so it is not passed to the game. A
+# --video_mode_refresh_rate given by hand is used as is, in either mode.
+mode=safe
 manual=""
+renderer=""
+args=()
 for arg in "$@"; do
-  [[ "$arg" == --video_mode_refresh_rate=* ]] && manual="${arg#*=}"
+  case "$arg" in
+    --experimental) mode=experimental; continue ;;
+    --video_mode_refresh_rate=*) manual="${arg#*=}" ;;
+    --renderer=*) renderer="${arg#*=}" ;;
+  esac
+  args+=("$arg")
 done
 
-args=("$@")
 if [[ -n "$manual" ]]; then
   echo "Refresh rate: $manual Hz (--video_mode_refresh_rate)"
 else
   detected=$(detect_refresh)
-  rate=$(to_game_rate "$detected")
-  echo "Refresh rate: display ${detected:-unknown} Hz -> game $rate Hz"
+  rate=$(to_game_rate "$detected" "$mode")
+  echo "Refresh rate: display ${detected:-unknown} Hz -> game $rate Hz ($mode)"
   args=(--video_mode_refresh_rate="$rate" "${args[@]}")
 fi
+
+# Passed only if not given by hand: the game takes each option once.
+add_default() {
+  local arg
+  for arg in "${args[@]}"; do
+    [[ "$arg" == "${1%%=*}="* ]] && return
+  done
+  args+=("$1")
+}
+
+# dante, unless the game was built without it.
+if [[ -z "$renderer" ]]; then
+  renderer=dante
+  if grep -qs '^DANTESINFERNO_NATIVE_RENDERER:BOOL=OFF' out/build/linux-release/CMakeCache.txt; then
+    renderer=xenos
+  fi
+  args+=("--renderer=$renderer")
+fi
+if [[ "$renderer" == xenos ]]; then
+  # dante turns these off, and the game may save that to dantes_inferno.toml;
+  # without them xenos draws nothing.
+  add_default --gpu_host_rendering=true
+  add_default --occlusion_query_enable=true
+  add_default --store_shaders=true
+fi
+echo "Renderer: $renderer"
 
 exec ./out/build/linux-release/dantes_inferno "${args[@]}"

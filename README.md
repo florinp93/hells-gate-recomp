@@ -167,12 +167,25 @@ chmod +x ./scripts/install_dantes_min.sh
 ./scripts/install_dantes_min.sh
 ```
 
-**2. Set up the SDK** (after cloning DiligentCore as above):
+If you are updating an older checkout, download the SDK and DiligentCore again,
+since the project's patches for them may have changed. Delete only these
+folders: `thirdparty/` also has files of this repository (if you deleted it
+all, `git checkout -- thirdparty/` brings them back).
+
+```bash
+rm -rf thirdparty/rexglue-sdk thirdparty/diligent-core out
+```
+
+**2. Set up the SDK and DiligentCore.** Here DiligentCore is cloned after
+`setup.ps1`: its patch no longer applies whole to the latest DiligentCore, and
+`setup.ps1` would stop. The part left out (`CMakeLists.txt`) only changes AVX2
+compiler flags.
 
 ```bash
 pwsh ./setup.ps1
 
 git clone --depth 1 --recurse-submodules https://github.com/DiligentGraphics/DiligentCore.git thirdparty/diligent-core
+git -C thirdparty/diligent-core apply --exclude=CMakeLists.txt "$(pwd)/patches/diligent/diligent-core.patch"
 ```
 
 **3. Configure and build the ReXGlue CLI.** The same configure command is
@@ -184,7 +197,7 @@ CONFIGURE=(cmake -B out/build/linux-release -G Ninja
   -DCMAKE_CXX_COMPILER=/usr/bin/clang++-22
   "-DCMAKE_CXX_FLAGS=-stdlib=libstdc++ -I$(pwd)/thirdparty/rexglue-sdk/thirdparty/imgui -mssse3 -mavx2"
   -DREXSDK_DIR=thirdparty/rexglue-sdk
-  -DDANTESINFERNO_NATIVE_RENDERER=OFF)
+  -DDANTESINFERNO_NATIVE_RENDERER=ON)
 
 "${CONFIGURE[@]}"
 
@@ -246,7 +259,32 @@ The executable is `out/build/linux-release/dantes_inferno`.
 **9. Run it** from the repository root:
 
 ```bash
-./scripts/dantes_inferno_exe.sh
+./scripts/dantes_inferno_exe.sh                    # native renderer (dante)
+./scripts/dantes_inferno_exe.sh --renderer=xenos   # Xenos renderer (fallback)
+```
+
+To build without the native renderer (and without DiligentCore), use
+`-DDANTESINFERNO_NATIVE_RENDERER=OFF` in step 3. The script then uses `xenos`.
+
+The script detects the display's refresh rate and sets the game's frame rate
+(`--video_mode_refresh_rate`) to a multiple of 60, up to 240. It has two modes:
+
+| Mode | Option | Frame rate | 60 Hz | 80 Hz | 144 Hz | 165 Hz |
+|---|---|---|---|---|---|---|
+| Safe (default) | no extra option | Rounds down, never above the display | 60 | 60 | 120 | 120 |
+| Experimental | `--experimental` | Rounds up, may go above the display | 60 | 120 | 180 | 180 |
+
+If the game runs in slow motion in experimental mode, go back to the safe one.
+To choose the frame rate yourself, pass it (it wins over both modes):
+
+```bash
+./scripts/dantes_inferno_exe.sh --renderer=dante --video_mode_refresh_rate=120
+```
+
+Experimental mode with the native renderer:
+
+```bash
+./scripts/dantes_inferno_exe.sh --experimental --renderer=dante
 ```
 
 </details>
