@@ -323,6 +323,57 @@ does and also clones DiligentCore and applies its patch:
 
 </details>
 
+### Linux (Bazzite)
+
+<details>
+<summary>Differences from the Ubuntu steps</summary>
+
+Bazzite's base system is read-only, so the game is built and run inside a
+Fedora 44 [Distrobox](https://distrobox.it/) named `dantes-fedora44`, which
+has Clang 22. Your home folder is shared with the container, so the
+repository is the same folder inside and outside it. Tested on Bazzite with
+KDE Plasma (Wayland).
+
+**1. Install dependencies.** On Bazzite the script creates the Distrobox and
+installs everything inside it, without layering packages on the system. On
+Fedora 44 or newer it installs them directly with DNF:
+
+```bash
+cp dantes_inferno_manifest.toml dantes_inferno_manifest.toml.back
+cp CMakeLists.txt CMakeLists.txt.back
+chmod +x ./scripts/install_dantes_fedora_bazzite.sh
+./scripts/install_dantes_fedora_bazzite.sh
+```
+
+**2 to 8.** Enter the Distrobox and follow the Ubuntu steps there, from the
+repository root. `clang-22` and `clang++-22` are in `/usr/bin`, so
+`CONFIGURE` stays the same:
+
+```bash
+distrobox enter dantes-fedora44
+```
+
+**9. Run it** from a normal Bazzite terminal or from inside the Distrobox,
+with the same options as on Ubuntu:
+
+```bash
+./scripts/dantes_inferno_exe.sh
+./scripts/dantes_inferno_exe.sh --experimental
+```
+
+Outside the Distrobox the script detects the refresh rate on the host and
+then starts the game inside `dantes-fedora44`. Inside it, the display tools
+it needs (`xrandr`, `kscreen-doctor`...) are usually missing, so it runs the
+host's copies through `distrobox-host-exec`. Two environment variables change
+this:
+
+| Variable | Effect |
+|---|---|
+| `DANTES_DISTROBOX_NAME=name` | Use another Distrobox (also read by the install script) |
+| `DANTES_NO_DISTROBOX=1` | Start the game on the host, without the Distrobox |
+
+</details>
+
 ## 🗺️ Status and roadmap
 
 **Current release: 0.8.0-beta**

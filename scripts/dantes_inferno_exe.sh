@@ -6,17 +6,33 @@
 #   ./scripts/dantes_inferno_exe.sh --experimental                  # rounds up past the display's rate
 #   ./scripts/dantes_inferno_exe.sh --video_mode_refresh_rate=60    # manual
 #   ./scripts/dantes_inferno_exe.sh --renderer=xenos                # fallback renderer
+#
+# On Bazzite the game runs inside the Distrobox 'dantes-fedora44' (or
+# $DANTES_DISTROBOX_NAME); DANTES_NO_DISTROBOX=1 runs it on the host.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 export LD_LIBRARY_PATH="$PWD/thirdparty/rexglue-sdk/out/linux-amd64${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+
+in_container() { [[ -e /run/.containerenv || -e /.dockerenv || -n "${CONTAINER_ID:-}" ]]; }
+
+# Runs a display tool. Inside a Distrobox, where it is often missing, the
+# host's copy is used through distrobox-host-exec.
+have_tool() {
+  command -v "$1" >/dev/null 2>&1 && return
+  in_container && command -v distrobox-host-exec >/dev/null 2>&1 &&
+    distrobox-host-exec sh -c 'command -v "$1"' sh "$1" >/dev/null 2>&1
+}
+tool() {
+  if command -v "$1" >/dev/null 2>&1; then "$@"; else distrobox-host-exec "$@"; fi
+}
 
 # Refresh rate of the current mode, in Hz (decimals allowed); empty if unknown.
 detect_refresh() {
   local hz=""
 
   # X11 / XWayland: the primary output's current mode (marked with *).
-  if command -v xrandr >/dev/null 2>&1 && [[ -n "${DISPLAY:-}" ]]; then
-    hz=$(xrandr --current 2>/dev/null | awk '
+  if have_tool xrandr && [[ -n "${DISPLAY:-}" ]]; then
+    hz=$(tool xrandr --current 2>/dev/null | awk '
       / connected/ { primary = ($3 == "primary") }
       /\*/ { for (i = 2; i <= NF; i++) if ($i ~ /\*/) { r = $i; gsub(/[*+]/, "", r)
                if (primary) { print r; exit } if (first == "") first = r } }
@@ -24,8 +40,8 @@ detect_refresh() {
   fi
 
   # GNOME (Wayland): Mutter's current modes; the highest one.
-  if [[ -z "$hz" ]] && command -v gdbus >/dev/null 2>&1; then
-    hz=$(gdbus call --session --dest org.gnome.Mutter.DisplayConfig \
+  if [[ -z "$hz" ]] && have_tool gdbus; then
+    hz=$(tool gdbus call --session --dest org.gnome.Mutter.DisplayConfig \
           --object-path /org/gnome/Mutter/DisplayConfig \
           --method org.gnome.Mutter.DisplayConfig.GetCurrentState 2>/dev/null |
         grep -oE "'[0-9]+x[0-9]+@[0-9.]+'[^{]*\{[^}]*'is-current': <true>" |
@@ -33,14 +49,14 @@ detect_refresh() {
   fi
 
   # KDE Plasma (Wayland).
-  if [[ -z "$hz" ]] && command -v kscreen-doctor >/dev/null 2>&1; then
-    hz=$(kscreen-doctor -o 2>/dev/null | sed 's/\x1b\[[0-9;]*m//g' |
+  if [[ -z "$hz" ]] && have_tool kscreen-doctor; then
+    hz=$(tool kscreen-doctor -o 2>/dev/null | sed 's/\x1b\[[0-9;]*m//g' |
         grep -oE '@[0-9.]+\*' | tr -d '@*' | sort -rn | head -n1 || true)
   fi
 
   # wlroots compositors (Sway, Hyprland...).
-  if [[ -z "$hz" ]] && command -v wlr-randr >/dev/null 2>&1; then
-    hz=$(wlr-randr 2>/dev/null | grep -E 'current' | grep -oE '[0-9.]+ Hz' |
+  if [[ -z "$hz" ]] && have_tool wlr-randr; then
+    hz=$(tool wlr-randr 2>/dev/null | grep -E 'current' | grep -oE '[0-9.]+ Hz' |
         awk '{print $1}' | sort -rn | head -n1 || true)
   fi
 
@@ -112,4 +128,23 @@ if [[ "$renderer" == xenos ]]; then
 fi
 echo "Renderer: $renderer"
 
-exec ./out/build/linux-release/dantes_inferno "${args[@]}"
+game=./out/build/linux-release/dantes_inferno
+
+# Bazzite: the game is built in a Fedora Distrobox (see
+# install_dantes_fedora_bazzite.sh), so it runs there too. The refresh rate is
+# detected above, on the host, where the display tools are. Set
+# DANTES_NO_DISTROBOX=1 to run on the host anyway.
+is_bazzite() { grep -qsi '^\(ID\|NAME\|VARIANT_ID\)=.*bazzite' /etc/os-release; }
+
+if is_bazzite && ! in_container && [[ "${DANTES_NO_DISTROBOX:-0}" != 1 ]]; then
+  box="${DANTES_DISTROBOX_NAME:-dantes-fedora44}"
+  if ! command -v distrobox >/dev/null 2>&1; then
+    echo "ERROR: Bazzite detected but 'distrobox' was not found." >&2
+    exit 1
+  fi
+  echo "Bazzite: running inside Distrobox '$box'"
+  exec distrobox enter "$box" -- bash -c 'cd "$1" && shift && exec "$@"' \
+    bash "$PWD" env LD_LIBRARY_PATH="$LD_LIBRARY_PATH" "$game" "${args[@]}"
+fi
+
+exec "$game" "${args[@]}"
