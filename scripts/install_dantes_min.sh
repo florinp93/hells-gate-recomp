@@ -51,7 +51,8 @@ sudo apt install -y \
   wayland-protocols \
   libasound2-dev \
   libpulse-dev \
-  libvulkan-dev
+  libvulkan-dev \
+  libfontconfig-dev
 
 # PowerShell 7 from Microsoft's package repository.
 if ! command -v pwsh >/dev/null 2>&1; then
