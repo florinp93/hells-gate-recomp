@@ -83,7 +83,7 @@ REXCVAR_DEFINE_INT32(dante_resolution_scale, 1, "Graphics",
                      "(2: 1280x720 -> 2560x1440); read at startup")
     .range(1, 4);
 
-REXCVAR_DEFINE_STRING(dante_resolution, "", "Graphics",
+REXCVAR_DEFINE_STRING(dante_resolution, "auto", "Graphics",
                       "renderer=dante: render resolution, 'WxH' (e.g. 1920x1080, 3440x1440) or "
                       "'auto' (window size). Any aspect other than 16:9 sets the game's display "
                       "aspect. Overrides dante_resolution_scale");
@@ -263,6 +263,11 @@ struct RenderScale {
 // and renders anamorphically to fill the full box without letterboxing.
 RenderScale ComputeRenderScale(rex::ui::Window* window, double aspect) {
   std::string mode = REXCVAR_GET(dante_resolution);
+  // A dante_resolution_scale that was set wins over the 'auto' default.
+  if (rex::cvar::GetFlagSource("dante_resolution") == rex::cvar::Source::kDefault &&
+      rex::cvar::GetFlagSource("dante_resolution_scale") != rex::cvar::Source::kDefault) {
+    mode.clear();
+  }
   uint32_t width = 0, height = 0;
   if (mode == "auto") {
     if (window) {
@@ -316,10 +321,6 @@ void SetStartupModeFlags(const RenderScale& scale) {
     rex::cvar::SetFlagByName("video_mode_width", "640");
     rex::cvar::SetFlagByName("video_mode_height", "480");
   }
-  rex::cvar::SetFlagByName("ultrawide_target_aspect",
-                           std::abs(scale.display_aspect - 16.0 / 9.0) > 0.01
-                               ? fmt::format("{:.4f}", scale.display_aspect)
-                               : std::string("0"));
 }
 
 void RememberScaleInputs() {
@@ -2104,6 +2105,12 @@ void AfterSwap(const CallArgs& a, const uint8_t* base, bool log_next_frame) {
 }
 
 bool StandardDefinitionMode() { return g_standard_definition; }
+
+double GameDisplayAspect() {
+  std::lock_guard lock(g_mutex);
+  const double aspect = g_render_scale.display_aspect;
+  return std::abs(aspect - 16.0 / 9.0) > 0.01 ? aspect : 0.0;
+}
 
 PresentCount PresentedFrames() {
   std::lock_guard lock(g_present_mutex);

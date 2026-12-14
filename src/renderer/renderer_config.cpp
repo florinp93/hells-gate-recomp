@@ -17,7 +17,7 @@
 #include <rex/graphics/vulkan/graphics_system.h>
 #endif
 
-REXCVAR_DEFINE_STRING(renderer, "xenos", "Graphics",
+REXCVAR_DEFINE_STRING(renderer, "dante", "Graphics",
                       "Graphics system: 'dante' renders natively and keeps the rexgpu-xenos "
                       "plugin for sync only; 'xenos' renders with the plugin; 'native' uses "
                       "the SDK's Vulkan backend linked into dantes_inferno_native");
@@ -67,7 +67,10 @@ std::unique_ptr<rex::system::IGraphicsSystem> CreateGraphicsSystem() {
 }
 
 void ConfigureSyncOnlyGpu() {
-  if (rex::cvar::Query<std::string>("renderer") != "dante") {
+  const std::string renderer = rex::cvar::Query<std::string>("renderer");
+  if (renderer != "dante") {
+    REXLOG_WARN("renderer={}: dante_resolution, SMAA and shadow quality only work with "
+                "--renderer=dante", renderer);
     return;
   }
   bool host_off = rex::cvar::SetFlagByName("gpu_host_rendering", "false");
