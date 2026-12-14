@@ -55,8 +55,9 @@ class ShaderCache {
   ~ShaderCache();
 
   // Translates (cached) the shaders bound for a draw with the given state.
+  // hdr_target: the pixel shader draws into an FP16 scene target (hdr_shader.h).
   bool Prepare(const rex::graphics::RegisterFile& regs, const GuestShaderCode& vs,
-               const GuestShaderCode& ps, TranslatedShaders& out);
+               const GuestShaderCode& ps, bool hdr_target, TranslatedShaders& out);
 
   // Records each new guest shader (null: none).
   void SetStorage(PipelineStorage* storage);

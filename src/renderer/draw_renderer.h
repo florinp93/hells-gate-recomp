@@ -16,6 +16,7 @@
 namespace Diligent {
 struct IRenderDevice;
 struct IDeviceContext;
+struct IBuffer;
 struct IPipelineStateCache;
 struct ITextureView;
 }  // namespace Diligent
@@ -38,6 +39,8 @@ struct PipelineTargets {
   std::function<uint32_t(uint32_t guest_format)> depth_format;
 };
 
+class MotionPass;
+
 struct DrawTargets {
   Diligent::ITextureView* color[4] = {};
   uint32_t color_format[4] = {};  // Diligent::TEXTURE_FORMAT
@@ -53,7 +56,15 @@ struct DrawTargets {
   // Guest surface formats, for PipelineStorage.
   uint32_t guest_color_format[4] = {};
   uint32_t guest_depth_format = 0;
+  bool hdr = false;  // color[0] is an FP16 target standing in for 8_8_8_8
+  // Temporal anti-aliasing (DLSS): offset of depth-tested draws in host pixels,
+  // and where depth prepass draws are recorded (null: not a scene target).
+  float jitter_x = 0.0f, jitter_y = 0.0f;
+  MotionPass* motion = nullptr;
 };
+
+// Vertex shaders of menus and the HUD.
+bool IsUiVertexShader(uint64_t ucode_hash);
 
 class DrawRenderer {
  public:
@@ -87,6 +98,10 @@ class DrawRenderer {
 
   void LogStats();
 
+  // Buffers of the recorded draws (MotionPass).
+  Diligent::IBuffer* SharedMemory() const;
+  Diligent::IBuffer* IndexRing(uint32_t& size, uint64_t& position) const;
+
   struct Counts {
     size_t pipelines = 0, uploaded_ranges = 0, missing_textures = 0;
   };
@@ -96,6 +111,10 @@ class DrawRenderer {
   bool DrawUnchecked(const rex::graphics::RegisterFile& regs, const TranslatedShaders& shaders,
                      const DrawTargets& targets, const uint8_t* base, bool log,
                      uint32_t volatile_fetch);
+  void RecordMotion(const rex::graphics::RegisterFile& regs, const TranslatedShaders& shaders,
+                    const DrawTargets& targets, const uint8_t* base, const float ndc_scale[3],
+                    const float ndc_offset[3], uint32_t topology, uint32_t count,
+                    const void* indices, bool index32, uint32_t index_offset);
 
   struct Impl;
   std::unique_ptr<Impl> impl_;

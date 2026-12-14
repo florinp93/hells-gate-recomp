@@ -69,8 +69,8 @@ std::unique_ptr<rex::system::IGraphicsSystem> CreateGraphicsSystem() {
 void ConfigureSyncOnlyGpu() {
   const std::string renderer = rex::cvar::Query<std::string>("renderer");
   if (renderer != "dante") {
-    REXLOG_WARN("renderer={}: dante_resolution, SMAA and shadow quality only work with "
-                "--renderer=dante", renderer);
+    REXLOG_WARN("renderer={}: dante_resolution, HDR, DLSS, SMAA and shadow quality only work "
+                "with --renderer=dante", renderer);
     return;
   }
   bool host_off = rex::cvar::SetFlagByName("gpu_host_rendering", "false");

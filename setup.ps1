@@ -38,6 +38,13 @@ if (Test-Path $applySdkPatches) {
 }
 
 $applyDiligentPatches = Join-Path $root "patches\apply_diligent_patches.ps1"
+$dlssDir = Join-Path $root "thirdparty\dlss"
+if ($IsWindows -and -not (Test-Path $dlssDir)) {
+    Write-Host "Cloning the NVIDIA DLSS SDK into thirdparty\dlss ..."
+    git clone --depth 1 --branch v310.9.16 https://github.com/NVIDIA/DLSS.git $dlssDir
+    if ($LASTEXITCODE -ne 0) { Write-Warning "DLSS SDK not cloned; the game will build without DLSS" }
+}
+
 if ((Test-Path (Join-Path $root "thirdparty\diligent-core")) -and (Test-Path $applyDiligentPatches)) {
     Write-Host "Applying local DiligentCore patches ..."
     & $applyDiligentPatches

@@ -54,7 +54,11 @@ GPU.
 - Game language picked from the languages your copy's region contains
 
 **Graphics** (native renderer, default since 0.8.0)
-- Any render resolution, detected from your display by default
+- Any render resolution, detected from your display by default, up to native 6K
+  (6144x3456) and 8K (7680x4320)
+- Native HDR10 output with peak brightness, paper white and UI brightness
+- NVIDIA DLSS Super Resolution and DLAA; DLSS 5 neural rendering with your own
+  `nvngx_dlssnr.dll`
 - Ultrawide and super-ultrawide (16:10, 21:9, 32:9) and the original 4:3
 - 60, 120, 180 or 240 FPS, with menus and minigames kept at the correct speed
 - SMAA anti-aliasing, anisotropic filtering, higher-resolution shadow maps
@@ -109,10 +113,31 @@ options as command-line flags.
 |---|---|---|
 | Resolution | `--dante_resolution=WIDTHxHEIGHT` | Defaults to the window's size, which in fullscreen is your display's resolution |
 | Frame rate | `--video_mode_refresh_rate=60` | 60 / 120 / 180 / 240. Use multiples of 60 |
-| SMAA | `--dante_smaa=true` | On by default |
+| SMAA | `--dante_smaa=true` | On by default; not used while DLSS is on |
+| DLSS | `--dante_dlss=0` | 0 off, 1 DLAA, 2 quality, 3 balanced, 4 performance, 5 ultra performance. GeForce RTX, Windows |
+| DLSS 5 | `--dante_dlss_nr=false` | Neural rendering, see below. Also `--dante_dlss_nr_intensity=1.0` (0-1) and `--dante_dlss_nr_style=0` (0-2) |
+| HDR | `--dante_hdr=false` | HDR10 output. Turn on HDR in the Windows display settings first |
+| HDR peak brightness | `--dante_hdr_peak_nits=1000` | What your display can reach |
+| HDR paper white | `--dante_hdr_paper_white_nits=200` | White in the 3D scene and movies |
+| HDR UI brightness | `--dante_hdr_ui_nits=200` | White in menus and the HUD |
 | Shadow quality | `--dante_shadow_scale=2` | Shadow map scale, 1–4 |
 | Renderer | `--renderer=dante` | `xenos` is the D3D12 fallback (see below) |
 | Game files | `--game=PATH` | Folder with the extracted game (`default.xex`). Same as `--game_data_root`. If the folder has no `default.xexp`, the game reads `tu/default.xexp` from its own folder and leaves the game folder untouched |
+
+The graphics settings are also in the game, under **Options > Video** and
+**Options > HDR and DLSS**, and apply at once.
+
+**HDR** is not a filter over the SDR picture: the scene is drawn into 16-bit
+float targets with the game's own brightness limits taken out of its shaders, so
+fire, sun and sparks keep what SDR cut off, and the swap chain is 10-bit
+PQ / BT.2020.
+
+**8K** needs about 16 GB of video memory, less with DLSS' lower quality modes.
+
+**DLSS 5** is not part of NVIDIA's public SDK yet. Hell's Gate does not include
+or download it: put NVIDIA's signed `nvngx_dlssnr.dll` next to
+`dantes_inferno.exe`. It needs a card and driver that support DLSS 5; if it
+cannot start, the log says why and the game goes on without it.
 
 If the native renderer misbehaves on your machine, set
 `renderer_override` in `dantes_inferno.toml` to fall back to the emulated
@@ -131,6 +156,12 @@ the project's patches are applied to it:
 ```bash
 git clone --depth 1 --recurse-submodules https://github.com/DiligentGraphics/DiligentCore.git thirdparty/diligent-core
 pwsh ./setup.ps1   # clones ReXGlue SDK v0.10.0 and applies the patches in patches/
+```
+
+DLSS (Windows) needs NVIDIA's SDK. Without it the game builds with DLSS off:
+
+```bash
+git clone --depth 1 --branch v310.9.16 https://github.com/NVIDIA/DLSS.git thirdparty/dlss
 ```
 
 On Linux, `./setup.sh` does the same without PowerShell and also clones
@@ -323,6 +354,7 @@ the project's human developers.
   recompilation possible
 - [DiligentCore](https://github.com/DiligentGraphics/DiligentCore), the
   graphics layer under the native renderer
+- [NVIDIA DLSS](https://github.com/NVIDIA/DLSS), under the NVIDIA RTX SDKs license
 - [POOTERMAN](https://www.deviantart.com/pooterman) for the fan artwork
 - Everyone who has tested, reported bugs and contributed
 
