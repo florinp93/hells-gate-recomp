@@ -356,7 +356,7 @@ class DantesInfernoApp : public rex::ReXApp {
         }
       }
       // renderer=dante sets the aspect from a resolution wider than 16:9.
-      g_ultrawide_target_aspect = static_cast<float>(REXCVAR_GET(ultrawide_target_aspect));
+      g_ultrawide_target_aspect = static_cast<float>(renderer::GameDisplayAspect());
       // Button glyphs follow the controller in use, unless glyph_family forces a set.
       auto* input = dynamic_cast<rex::input::InputSystem*>(runtime()->input_system());
       renderer::SetButtonGlyphStyleSource([input] {
