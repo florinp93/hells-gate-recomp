@@ -401,6 +401,8 @@
                                             <RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" />
                                             <RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" />
                                             <RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" />
+                                            <RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" />
+                                            <RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" />
                                         </Grid.RowDefinitions>
                                         <Label x:Name="LabelDisplay" Grid.Row="0" Content="Display:" />
                                         <TextBlock x:Name="DetectedDisplayText" Grid.Row="0" Grid.Column="1" TextWrapping="Wrap" FontSize="12"
@@ -418,6 +420,34 @@
                                         <CheckBox x:Name="FullscreenCheck" Grid.Row="6" Grid.ColumnSpan="2" Content="Fullscreen" Margin="0,8,0,4" />
                                         <CheckBox x:Name="SmaaCheck" Grid.Row="7" Grid.ColumnSpan="2" Content="SMAA anti-aliasing" />
                                         <CheckBox x:Name="FpsOverlayCheck" Grid.Row="8" Grid.ColumnSpan="2" Content="FPS Overlay" />
+                                        <Label x:Name="LabelDlss" Grid.Row="9" Content="NVIDIA DLSS:" />
+                                        <ComboBox x:Name="DlssCombo" Grid.Row="9" Grid.Column="1" Margin="8,8,0,3" />
+                                        <CheckBox x:Name="DlssNeuralCheck" Grid.Row="10" Grid.ColumnSpan="2" Content="DLSS 5 neural rendering" />
+                                        <CheckBox x:Name="HdrCheck" Grid.Row="11" Grid.ColumnSpan="2" Content="HDR (HDR10)" />
+                                        <Label x:Name="LabelHdrPeak" Grid.Row="12" Content="Peak brightness:" />
+                                        <Grid Grid.Row="12" Grid.Column="1" Margin="8,3,0,3">
+                                            <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="64" /></Grid.ColumnDefinitions>
+                                            <Slider x:Name="HdrPeakSlider" Minimum="400" Maximum="4000" SmallChange="50" LargeChange="250" TickFrequency="50"
+                                                    IsSnapToTickEnabled="True" IsMoveToPointEnabled="True" VerticalAlignment="Center" />
+                                            <TextBlock Grid.Column="1" TextAlignment="Right" VerticalAlignment="Center"
+                                                       Text="{Binding Value, ElementName=HdrPeakSlider, StringFormat={}{0:0} nits}" />
+                                        </Grid>
+                                        <Label x:Name="LabelHdrPaperWhite" Grid.Row="13" Content="Paper white:" />
+                                        <Grid Grid.Row="13" Grid.Column="1" Margin="8,3,0,3">
+                                            <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="64" /></Grid.ColumnDefinitions>
+                                            <Slider x:Name="HdrPaperWhiteSlider" Minimum="80" Maximum="500" SmallChange="10" LargeChange="50" TickFrequency="10"
+                                                    IsSnapToTickEnabled="True" IsMoveToPointEnabled="True" VerticalAlignment="Center" />
+                                            <TextBlock Grid.Column="1" TextAlignment="Right" VerticalAlignment="Center"
+                                                       Text="{Binding Value, ElementName=HdrPaperWhiteSlider, StringFormat={}{0:0} nits}" />
+                                        </Grid>
+                                        <Label x:Name="LabelHdrUi" Grid.Row="14" Content="UI brightness:" />
+                                        <Grid Grid.Row="14" Grid.Column="1" Margin="8,3,0,3">
+                                            <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="64" /></Grid.ColumnDefinitions>
+                                            <Slider x:Name="HdrUiSlider" Minimum="80" Maximum="500" SmallChange="10" LargeChange="50" TickFrequency="10"
+                                                    IsSnapToTickEnabled="True" IsMoveToPointEnabled="True" VerticalAlignment="Center" />
+                                            <TextBlock Grid.Column="1" TextAlignment="Right" VerticalAlignment="Center"
+                                                       Text="{Binding Value, ElementName=HdrUiSlider, StringFormat={}{0:0} nits}" />
+                                        </Grid>
                                     </Grid>
                                 </GroupBox>
 

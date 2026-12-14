@@ -53,7 +53,8 @@ namespace DantesInferno
             { 1440, 1080 }, { 1600, 1200 }, { 1920, 1440 },
             { 1920, 1200 }, { 2560, 1600 },
             { 2560, 1080 }, { 3440, 1440 }, { 5120, 2160 },
-            { 3840, 1080 }, { 5120, 1440 },
+            { 3840, 1080 }, { 5120, 1440 }, { 7680, 2160 },
+            { 6144, 3456 }, { 7680, 4320 },
         };
 
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
@@ -320,6 +321,12 @@ namespace DantesInferno
                     (width > display.DetectedWidth || height > display.DetectedHeight);
                 add("fullscreen_exclusive", exclusive ? resolution : null);
                 add("dante_smaa", config.Smaa ? "true" : "false");
+                add("dante_dlss", config.Dlss.ToString(CultureInfo.InvariantCulture));
+                add("dante_dlss_nr", config.DlssNeural ? "true" : "false");
+                add("dante_hdr", config.Hdr ? "true" : "false");
+                add("dante_hdr_peak_nits", config.HdrPeakNits.ToString(CultureInfo.InvariantCulture));
+                add("dante_hdr_paper_white_nits", config.HdrPaperWhiteNits.ToString(CultureInfo.InvariantCulture));
+                add("dante_hdr_ui_nits", config.HdrUiNits.ToString(CultureInfo.InvariantCulture));
                 add("dante_shadow_scale", NormalizeShadowScale(config.ShadowScale).ToString(CultureInfo.InvariantCulture));
             }
 

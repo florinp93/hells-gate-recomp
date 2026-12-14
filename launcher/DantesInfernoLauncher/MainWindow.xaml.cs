@@ -188,6 +188,12 @@ namespace DantesInferno.Launcher
 
             FullscreenCheck.IsChecked = _config.Fullscreen;
             SmaaCheck.IsChecked = _config.Smaa;
+            PopulateDlssCombo(_config.Dlss);
+            DlssNeuralCheck.IsChecked = _config.DlssNeural;
+            HdrCheck.IsChecked = _config.Hdr;
+            HdrPeakSlider.Value = _config.HdrPeakNits;
+            HdrPaperWhiteSlider.Value = _config.HdrPaperWhiteNits;
+            HdrUiSlider.Value = _config.HdrUiNits;
             FpsOverlayCheck.IsChecked = _config.ShowFpsOverlay;
 
             ControllerFixCheck.IsChecked = _config.InputBackend.Equals("sdl", StringComparison.OrdinalIgnoreCase);
@@ -200,6 +206,12 @@ namespace DantesInferno.Launcher
             PopulateLanguageCombo();
             PopulateLauncherLanguageCombo();
             PopulateKeybinds();
+        }
+
+        private void PopulateDlssCombo(int selected)
+        {
+            DlssCombo.ItemsSource = Lt(LauncherLocalizer.DlssModes).Split('|');
+            DlssCombo.SelectedIndex = Math.Max(0, Math.Min(5, selected));
         }
 
         private void PopulateShadowCombo(int selected)
@@ -341,6 +353,16 @@ namespace DantesInferno.Launcher
             FullscreenCheck.Content = Lt(LauncherLocalizer.CheckFullscreen);
             SmaaCheck.Content = Lt(LauncherLocalizer.CheckSmaa);
             SmaaCheck.ToolTip = Lt(LauncherLocalizer.SmaaTooltip);
+            LabelDlss.Content = Lt(LauncherLocalizer.LabelDlss);
+            DlssCombo.ToolTip = Lt(LauncherLocalizer.DlssTooltip);
+            PopulateDlssCombo(DlssCombo.SelectedIndex >= 0 ? DlssCombo.SelectedIndex : _config.Dlss);
+            DlssNeuralCheck.Content = Lt(LauncherLocalizer.CheckDlssNeural);
+            DlssNeuralCheck.ToolTip = Lt(LauncherLocalizer.DlssNeuralTooltip);
+            HdrCheck.Content = Lt(LauncherLocalizer.CheckHdr);
+            HdrCheck.ToolTip = Lt(LauncherLocalizer.HdrTooltip);
+            LabelHdrPeak.Content = Lt(LauncherLocalizer.LabelHdrPeak);
+            LabelHdrPaperWhite.Content = Lt(LauncherLocalizer.LabelHdrPaperWhite);
+            LabelHdrUi.Content = Lt(LauncherLocalizer.LabelHdrUi);
             LabelShadowQuality.Content = Lt(LauncherLocalizer.LabelShadowQuality);
             ShadowCombo.ToolTip = Lt(LauncherLocalizer.ShadowTooltip);
             PopulateShadowCombo(ShadowCombo.SelectedValue is int shadow ? shadow : _config.ShadowScale);
@@ -581,6 +603,12 @@ namespace DantesInferno.Launcher
 
             _config.ShowFpsOverlay = FpsOverlayCheck.IsChecked ?? false;
             _config.Smaa = SmaaCheck.IsChecked ?? true;
+            _config.Dlss = Math.Max(0, DlssCombo.SelectedIndex);
+            _config.DlssNeural = DlssNeuralCheck.IsChecked ?? false;
+            _config.Hdr = HdrCheck.IsChecked ?? false;
+            _config.HdrPeakNits = (int)HdrPeakSlider.Value;
+            _config.HdrPaperWhiteNits = (int)HdrPaperWhiteSlider.Value;
+            _config.HdrUiNits = (int)HdrUiSlider.Value;
             if (ShadowCombo.SelectedValue is int shadowScale)
                 _config.ShadowScale = shadowScale;
 
@@ -1200,8 +1228,12 @@ namespace DantesInferno.Launcher
                     ? DisplayOptions.FormatResolution(width, height)
                     : DisplayOptions.NativeResolution(_displayAspect));
             parts.Add(DisplayOptions.FrameRateFor(_config, _displayAspect) + " FPS");
-            if (_config.Smaa)
+            if (_config.Dlss > 0)
+                parts.Add(_config.Dlss == 1 ? "DLAA" : "DLSS");
+            else if (_config.Smaa)
                 parts.Add("SMAA");
+            if (_config.Hdr)
+                parts.Add("HDR");
             if (!_config.Fullscreen)
                 parts.Add("Windowed");
             SettingsSummaryText.Text = string.Join("  \u00B7  ", parts);
@@ -1349,6 +1381,12 @@ namespace DantesInferno.Launcher
             _config.FrameRate = Math.Min(DisplayOptions.DefaultFrameRate, DisplayOptions.MaxFrameRate(_displayAspect));
             _config.ShowFpsOverlay = false;
             _config.Smaa = true;
+            _config.Dlss = 0;
+            _config.DlssNeural = false;
+            _config.Hdr = false;
+            _config.HdrPeakNits = 1000;
+            _config.HdrPaperWhiteNits = 200;
+            _config.HdrUiNits = 200;
             _config.ShadowScale = DisplayOptions.DefaultShadowScale;
             _config.AnisotropicOverride = -1;
             _config.Fullscreen = true;

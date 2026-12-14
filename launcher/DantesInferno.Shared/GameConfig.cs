@@ -172,6 +172,44 @@ namespace DantesInferno
             set { Set("smaa", value); }
         }
 
+        // 0 off, 1 DLAA, 2 quality, 3 balanced, 4 performance, 5 ultra performance.
+        public int Dlss
+        {
+            get { return Math.Max(0, Math.Min(5, Get("dlss", 0))); }
+            set { Set("dlss", Math.Max(0, Math.Min(5, value))); }
+        }
+
+        // DLSS 5; needs the user's own nvngx_dlssnr.dll.
+        public bool DlssNeural
+        {
+            get { return Get("dlss_nr", false); }
+            set { Set("dlss_nr", value); }
+        }
+
+        public bool Hdr
+        {
+            get { return Get("hdr", false); }
+            set { Set("hdr", value); }
+        }
+
+        public int HdrPeakNits
+        {
+            get { return Math.Max(400, Math.Min(4000, Get("hdr_peak_nits", 1000))); }
+            set { Set("hdr_peak_nits", value); }
+        }
+
+        public int HdrPaperWhiteNits
+        {
+            get { return Math.Max(80, Math.Min(500, Get("hdr_paper_white_nits", 200))); }
+            set { Set("hdr_paper_white_nits", value); }
+        }
+
+        public int HdrUiNits
+        {
+            get { return Math.Max(80, Math.Min(500, Get("hdr_ui_nits", 200))); }
+            set { Set("hdr_ui_nits", value); }
+        }
+
         public bool ShowFpsOverlay
         {
             get { return Get("show_fps_overlay", false); }

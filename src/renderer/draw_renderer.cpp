@@ -2,6 +2,7 @@
 
 #include "guest_gpu_state.h"
 #include "guest_memory.h"
+#include "motion_pass.h"
 #include "pipeline_storage.h"
 #include "render_stats.h"
 #include "renderer.h"
@@ -213,6 +214,13 @@ bool ParseSamplerName(std::string_view name, SamplerVariable& out) {
 
 }  // namespace
 
+bool IsUiVertexShader(uint64_t ucode_hash) {
+  static constexpr std::array<uint64_t, 3> kUiVertexShaders = {
+      0xC40DC095B70946ACull, 0x2ED7EB623067A9D5ull, 0x3BF4A4C9E3389AA3ull};
+  return std::find(kUiVertexShaders.begin(), kUiVertexShaders.end(), ucode_hash) !=
+         kUiVertexShaders.end();
+}
+
 struct DrawRenderer::Impl {
   dl::IRenderDevice* device;
   dl::IDeviceContext* context;
@@ -234,6 +242,7 @@ struct DrawRenderer::Impl {
   std::map<uint32_t, UploadedRange> uploaded;
   dl::RefCntAutoPtr<dl::IBuffer> index_ring;
   uint32_t index_ring_offset = 0;
+  uint32_t index_ring_laps = 0;
   std::vector<uint8_t> index_scratch;
 
   dl::RefCntAutoPtr<dl::IBuffer> system_constants;
@@ -245,6 +254,7 @@ struct DrawRenderer::Impl {
   dl::RefCntAutoPtr<dl::ITexture> dummy_2d, dummy_3d, dummy_cube;
   // Fetch constants (dwords 1-2) already reported as having no texture.
   std::set<uint64_t> missing_textures;
+  std::set<uint64_t> unknown_prepass;  // vertex shaders without motion vectors
   dl::RefCntAutoPtr<dl::ISampler> dummy_sampler;
 
   std::unordered_map<PipelineKey, Pipeline, PipelineKeyHash> pipelines;
@@ -593,6 +603,57 @@ bool DrawRenderer::Draw(const rg::RegisterFile& regs, const TranslatedShaders& s
   return false;
 }
 
+// Depth prepass shaders: float3 position at offset 0 * the matrix in c0-c3.
+void DrawRenderer::RecordMotion(const rg::RegisterFile& regs, const TranslatedShaders& shaders,
+                                const DrawTargets& targets, const uint8_t* base,
+                                const float ndc_scale[3], const float ndc_offset[3],
+                                uint32_t topology, uint32_t count, const void* indices,
+                                bool index32, uint32_t index_offset) {
+  Impl& m = *impl_;
+  static constexpr std::array<uint64_t, 2> kPrepassVertexShaders = {0x8EE0737241A70C20ull,
+                                                                    0x1269CF227D8B6A3Dull};
+  const auto& bindings = shaders.vertex_info->vertex_bindings();
+  if (std::find(kPrepassVertexShaders.begin(), kPrepassVertexShaders.end(), shaders.vertex_hash) ==
+          kPrepassVertexShaders.end() ||
+      bindings.empty()) {
+    if (m.unknown_prepass.size() < 64 && m.unknown_prepass.insert(shaders.vertex_hash).second) {
+      REXLOG_INFO("DLSS: depth prepass shader {:016X} has no motion vectors", shaders.vertex_hash);
+    }
+    return;
+  }
+  const uint32_t fetch = rg::XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0 + bindings[0].fetch_constant * 2;
+  const uint32_t d0 = regs.values[fetch], d1 = regs.values[fetch + 1];
+  if (xenos::Endian(d1 & 3) != xenos::Endian::k8in32) return;
+  MotionDraw d;
+  std::memcpy(d.matrix, &regs.values[rg::XE_GPU_REG_SHADER_CONSTANT_000_X], sizeof(d.matrix));
+  std::memcpy(d.ndc_scale, ndc_scale, sizeof(d.ndc_scale));
+  std::memcpy(d.ndc_offset, ndc_offset, sizeof(d.ndc_offset));
+  d.vertex_address = d0 & 0xFFFFFFFCu;
+  d.vertex_bytes = ((d1 >> 2) & 0xFFFFFF) * 4;
+  d.vertex_stride = bindings[0].stride_words * 4;
+  d.vertices = guest::PhysicalPtr(base, d.vertex_address);
+  auto uploaded = m.uploaded.find(d.vertex_address);
+  d.vertices_change = uploaded == m.uploaded.end() ||
+                      m.frame - uploaded->second.changed_frame <= Impl::kStaticFrames;
+  d.identity_a = uint32_t(shaders.vertex_hash);
+  d.identity_b = indices ? regs.values[rg::XE_GPU_REG_VGT_DMA_BASE] : d.vertex_address;
+  d.base_vertex = int32_t(regs.values[rg::XE_GPU_REG_VGT_INDX_OFFSET]);
+  d.indices = indices;
+  d.index32 = index32;
+  d.index_count = count;
+  d.index_position = uint64_t(m.index_ring_laps) * kIndexRingSize + index_offset;
+  d.topology = topology;
+  targets.motion->Record(d);
+}
+
+dl::IBuffer* DrawRenderer::SharedMemory() const { return impl_->shared_memory; }
+
+dl::IBuffer* DrawRenderer::IndexRing(uint32_t& size, uint64_t& position) const {
+  size = kIndexRingSize;
+  position = uint64_t(impl_->index_ring_laps) * kIndexRingSize + impl_->index_ring_offset;
+  return impl_->index_ring;
+}
+
 bool DrawRenderer::DrawUnchecked(const rg::RegisterFile& regs, const TranslatedShaders& shaders,
                                  const DrawTargets& targets, const uint8_t* base, bool log,
                                  uint32_t volatile_fetch) {
@@ -741,7 +802,10 @@ bool DrawRenderer::DrawUnchecked(const rg::RegisterFile& regs, const TranslatedS
                        uint16_t(reset),
                        reinterpret_cast<uint16_t*>(m.index_scratch.data()));
     }
-    if (m.index_ring_offset + bytes > kIndexRingSize) m.index_ring_offset = 0;
+    if (m.index_ring_offset + bytes > kIndexRingSize) {
+      m.index_ring_offset = 0;
+      ++m.index_ring_laps;
+    }
     index_offset = m.index_ring_offset;
     m.context->UpdateBuffer(m.index_ring, index_offset, bytes, m.index_scratch.data(),
                             dl::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
@@ -865,6 +929,13 @@ bool DrawRenderer::DrawUnchecked(const rg::RegisterFile& regs, const TranslatedS
     // DiligentCore flips Vulkan Y with a negative viewport height; undo it.
     sc.ndc_scale[1] = -sc.ndc_scale[1];
     sc.ndc_offset[1] = -sc.ndc_offset[1];
+    // Sub-pixel offset of the 3D scene; full-screen passes do not test depth,
+    // except the one that draws the sky.
+    constexpr uint64_t kSkyVertexShader = 0x2491D1078961A36Eull;
+    if (depth_control.z_enable && shaders.vertex_hash != kSkyVertexShader) {
+      sc.ndc_offset[0] += 2.0f * targets.jitter_x / float(viewport.xy_extent[0]);
+      sc.ndc_offset[1] -= 2.0f * targets.jitter_y / float(viewport.xy_extent[1]);
+    }
     std::memcpy(&sc.alpha_test_reference, &regs.values[rg::XE_GPU_REG_RB_ALPHA_REF], 4);
     sc.alpha_to_mask =
         colorcontrol.alpha_to_mask_enable ? (colorcontrol.value >> 24) | (1u << 8) : 0;
@@ -1048,13 +1119,7 @@ bool DrawRenderer::DrawUnchecked(const rg::RegisterFile& regs, const TranslatedS
   vp.Height = float(viewport.xy_extent[1]);
   vp.MinDepth = viewport.z_min;
   vp.MaxDepth = viewport.z_max;
-  static constexpr std::array<uint64_t, 3> kUiVertexShaders = {
-      0xC40DC095B70946ACull, 0x2ED7EB623067A9D5ull, 0x3BF4A4C9E3389AA3ull};
-  const uint64_t vertex_ucode_hash = shaders.vertex_info->ucode_data_hash();
-  const bool ui_shader =
-      REXCVAR_GET(dante_ui_16_9) &&
-      std::find(kUiVertexShaders.begin(), kUiVertexShaders.end(), vertex_ucode_hash) !=
-          kUiVertexShaders.end();
+  const bool ui_shader = REXCVAR_GET(dante_ui_16_9) && IsUiVertexShader(shaders.vertex_hash);
   const bool ui_squeeze_x = scale_x > scale_y && ui_shader;
   const bool ui_squeeze_y = scale_x < scale_y && ui_shader && !StandardDefinitionMode();
   const float ui_center_x = 0.5f * float(host_x(targets.width));
@@ -1119,6 +1184,11 @@ bool DrawRenderer::DrawUnchecked(const rg::RegisterFile& regs, const TranslatedS
     dl::DrawAttribs attribs;
     attribs.NumVertices = count;
     m.context->Draw(attribs);
+  }
+  if (targets.motion && key.depth_enable && key.depth_write && !key.color_mask) {
+    RecordMotion(regs, shaders, targets, base, sc.ndc_scale, sc.ndc_offset, topology,
+                 index_count ? index_count : count, index_count ? m.index_scratch.data() : nullptr,
+                 index32, index_offset);
   }
   ++m.draws;
   if (log) {

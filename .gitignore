@@ -28,6 +28,9 @@ thirdparty/rexglue-sdk/
 # --- DiligentCore (cloned for native renderer, not tracked here) ---
 thirdparty/diligent-core/
 
+# --- NVIDIA DLSS SDK (cloned for DLSS, not tracked here) ---
+thirdparty/dlss/
+
 # --- Disc images (copyrighted, do NOT commit) ---
 disc/
 
