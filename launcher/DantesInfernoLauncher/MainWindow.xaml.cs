@@ -281,6 +281,8 @@ namespace DantesInferno.Launcher
             DropDlcTitleText.Text = Lt(LauncherLocalizer.DropDlcTitle);
             DropDlcHintText.Text = Lt(LauncherLocalizer.DropDlcHint);
             SupportButton.Content = Lt(LauncherLocalizer.SupportDeveloper);
+            ReportProblemButton.Content = Lt(LauncherLocalizer.ReportProblem);
+            ExportSavesButton.Content = Lt(LauncherLocalizer.ExportSaves);
             var version = GitHubUpdater.GetLocalVersion(_installDir);
             VersionText.Text = Lf(LauncherLocalizer.VersionLabel, version.ToString());
 
@@ -341,6 +343,7 @@ namespace DantesInferno.Launcher
             FullscreenCheck.Content = Lt(LauncherLocalizer.CheckFullscreen);
             SmaaCheck.Content = Lt(LauncherLocalizer.CheckSmaa);
             SmaaCheck.ToolTip = Lt(LauncherLocalizer.SmaaTooltip);
+            FpsOverlayCheck.Content = Lt(LauncherLocalizer.CheckFpsOverlay);
             LabelShadowQuality.Content = Lt(LauncherLocalizer.LabelShadowQuality);
             ShadowCombo.ToolTip = Lt(LauncherLocalizer.ShadowTooltip);
             PopulateShadowCombo(ShadowCombo.SelectedValue is int shadow ? shadow : _config.ShadowScale);
