@@ -13,7 +13,8 @@
   ],
   "start": {
     "program": ["dantes_inferno.exe", "dantes_inferno"],
-    "args": ["--game={input:game}", "--renderer=dante"]
+    "args": ["--game={input:game}", "--renderer=dante"],
+    "opens": "game"
   },
   "folders": {
     "userdata": [
@@ -99,5 +100,9 @@
     { "id": "userdata", "label": "Saves and settings", "help": "Your saves and the shader cache.", "open": "userdata" },
     { "id": "logs", "label": "Logs", "help": "The game's logs, to send with a bug report.", "open": "logs" },
     { "id": "cache", "label": "Shader cache", "help": "Shaders the game has built. Clearing only helps if graphics look wrong after an update.", "clear": "userdata/cache" }
-  ]
+  ],
+  "system": {
+    "linux": { "glibc": "2.35" },
+    "notes": "A working Vulkan driver is required on every platform."
+  }
 }
