@@ -1,0 +1,41 @@
+name: Bug report
+description: Crashes, freezes, graphics, sound or launcher problems
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Say where in the game it happens and whether it happens every time.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      placeholder: 0.8.8-beta
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - Windows
+        - Linux
+        - Steam Deck
+        - Android
+    validations:
+      required: true
+  - type: input
+    id: hardware
+    attributes:
+      label: Graphics card (or phone model)
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Log
+      description: Attach the newest file from the logs folder, or the report.zip made by the launcher. Without a log a crash usually cannot be traced.
+    validations:
+      required: true
