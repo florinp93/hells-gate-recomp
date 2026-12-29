@@ -758,7 +758,7 @@ class DantesInfernoApp : public rex::ReXApp {
   }
 
   rex::graphics::CommandProcessor* GetCommandProcessor() {
-#if defined(__ANDROID__)
+#if defined(__ANDROID__) || !defined(DANTESINFERNO_NATIVE_RENDERER)
     // GraphicsSystem lives in the rexgpu-xenos plugin (hidden typeinfo): no RTTI.
     auto* graphics = static_cast<rex::graphics::GraphicsSystem*>(
         runtime() ? runtime()->graphics_system() : nullptr);
