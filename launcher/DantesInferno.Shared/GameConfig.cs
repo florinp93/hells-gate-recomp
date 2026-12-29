@@ -172,6 +172,18 @@ namespace DantesInferno
             set { Set("smaa", value); }
         }
 
+        public int GameVolume
+        {
+            get { return Math.Max(0, Math.Min(100, Get("game_volume", 100))); }
+            set { Set("game_volume", Math.Max(0, Math.Min(100, value))); }
+        }
+
+        public bool AchievementNotifications
+        {
+            get { return Get("achievement_notifications", true); }
+            set { Set("achievement_notifications", value); }
+        }
+
         public bool ShowFpsOverlay
         {
             get { return Get("show_fps_overlay", false); }

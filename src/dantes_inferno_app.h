@@ -18,6 +18,7 @@
 #include "user_paths.h"
 #include "video_menu.h"
 
+#include <rex/audio/downmix.h>
 #include <rex/chrono/clock.h>
 #include <rex/cvar.h>
 #include <rex/filesystem.h>
@@ -40,11 +41,13 @@
 #include <rex/ui/keybinds.h>
 #include <toml++/toml.hpp>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <filesystem>
 #include <fstream>
 #include <set>
@@ -57,6 +60,8 @@ REXCVAR_DEFINE_DOUBLE(time_scalar, 1.0, "Gameplay",
 
 REXCVAR_DEFINE_BOOL(show_fps_overlay, false, "UI",
                     "Show FPS and frametime overlay (top-left corner)");
+
+REXCVAR_DEFINE_INT32(game_volume, 100, "Audio", "Game volume (0-100)");
 
 REXCVAR_DEFINE_BOOL(dev_keys, false, "Diagnostics",
                     "Bind the developer keys: F2 fast-forward, F5 record, F6/F8 traces, "
@@ -277,8 +282,14 @@ class DantesInfernoApp : public rex::ReXApp {
     if (rex::memory::load_and_swap<uint32_t>(membase + 0x82879110) != 0x3C8082CEu) {
       auto msg = fmt::format(
           "Title Update 2 was not applied.\n\ndefault.xexp is missing or does not match "
-          "default.xex in:\n{}\n\nStart the game from the launcher, which puts it in place, or "
+          "default.xex in:\n{}\n\n"
+#if defined(__ANDROID__)
+          "Copy tu/default.xexp from the PC release next to default.xex in your extracted game "
+          "folder, then import the folder again.",
+#else
+          "Start the game from the launcher, which puts it in place, or "
           "copy tu\\default.xexp from the release into that folder.",
+#endif
           path_util::Utf8(game_data_root()));
       REXLOG_CRITICAL("{}", msg);
       if (auto logger = rex::GetLogger()) logger->flush();
@@ -325,6 +336,7 @@ class DantesInfernoApp : public rex::ReXApp {
       input->SetDeviceAssignment(std::make_unique<rex::input::SharedAssignment>());
     }
     timer_resolution::Apply();
+    rex::audio::SetOutputGain(float(std::clamp(REXCVAR_GET(game_volume), 0, 100)) / 100.0f);
     user_paths::Report(user_data_root());
     renderer::ConfigureSyncOnlyGpu();
     if (rex::cvar::Query<std::string>("renderer") == "dante") {
@@ -572,6 +584,16 @@ class DantesInfernoApp : public rex::ReXApp {
     AutoInstallDlc();
   }
 
+  static bool HasInstalledFiles(const std::filesystem::path& dir) {
+    std::error_code ec;
+    std::filesystem::recursive_directory_iterator it(dir, ec), end;
+    while (!ec && it != end) {
+      if (it->is_regular_file(ec)) return true;
+      it.increment(ec);
+    }
+    return false;
+  }
+
   void AutoInstallDlc() {
     auto* kernel_state = runtime() ? runtime()->kernel_state() : nullptr;
     auto* content_manager = kernel_state ? kernel_state->content_manager() : nullptr;
@@ -655,7 +677,10 @@ class DantesInfernoApp : public rex::ReXApp {
     int new_installed = 0;
     for (auto& pkg : packages) {
       auto rel = path_util::Utf8(std::filesystem::relative(pkg, root));
-      if (installed.count(rel)) continue;
+      const bool content_present =
+          HasInstalledFiles(content_root / "454108CF" / "00000002" /
+                            rex::to_path(path_util::Utf8(pkg.filename()).substr(0, 42)));
+      if (installed.count(rel) && content_present) continue;
 
       std::array<uint8_t, 0x364> header{};
       std::ifstream file(pkg, std::ios::binary);
@@ -674,12 +699,19 @@ class DantesInfernoApp : public rex::ReXApp {
       }
 
       REXLOG_INFO("Installing DLC package: {}", rel);
-      auto result = content_manager->InstallContent(pkg);
+      rex::X_RESULT result;
+      try {
+        result = content_manager->InstallContent(pkg);
+      } catch (const std::exception& e) {
+        REXLOG_ERROR("DLC install failed for {}: {}", rel, e.what());
+        continue;
+      }
       if (XSUCCEEDED(result)) {
-        installed.insert(rel);
         new_installed++;
-        std::ofstream out(marker, std::ios::app);
-        out << rel << "\n";
+        if (installed.insert(rel).second) {
+          std::ofstream out(marker, std::ios::app);
+          out << rel << "\n";
+        }
       } else {
         REXLOG_WARN("DLC install failed for {}: 0x{:08X}", rel, result);
       }

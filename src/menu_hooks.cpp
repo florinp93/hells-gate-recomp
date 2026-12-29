@@ -6,6 +6,7 @@
 #include <rex/logging/macros.h>
 #include <rex/ppc/context.h>
 
+#include <atomic>
 #include <cstdint>
 #include <cstring>
 #include <mutex>
@@ -50,6 +51,21 @@ void SetQuitToDesktopHandler(std::function<void()> handler) {
 }
 
 }  // namespace menu_hooks
+
+REX_EXTERN(__imp__sub_822FC898);
+REX_HOOK_RAW(sub_822FC898) {
+  if (ctx.r3.u32 != 0 && guest::Load32(base, ctx.r3.u32 + 16) != 0) {
+    __imp__sub_822FC898(ctx, base);
+    return;
+  }
+  static std::atomic<uint32_t> count{0};
+  uint32_t n = ++count;
+  if (n <= 20) {
+    REXLOG_WARN("MENU: no entry selected (lr {:08X}), default value used ({} so far)",
+                uint32_t(ctx.lr), n);
+  }
+  ctx.r3.u64 = 4;
+}
 
 REX_EXTERN(sub_823E2140);
 

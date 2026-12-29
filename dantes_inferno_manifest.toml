@@ -20,6 +20,18 @@ address = 0x824D6B94
 name = "RenderSizeHook"
 registers = ["r29", "r30"]
 
+[[midasm_hook]]
+address = 0x82455EAC
+name = "SoundBankListEndHook"
+registers = ["r11"]
+jump_address_on_true = 0x82455ED4
+
+[[midasm_hook]]
+address = 0x82449CC4
+name = "SoundBankListEndHook"
+registers = ["r11"]
+jump_address_on_true = 0x82449CEC
+
 [entrypoint.functions.0x8221FE10]
 name = "unresolved_target_8221FE10"
 

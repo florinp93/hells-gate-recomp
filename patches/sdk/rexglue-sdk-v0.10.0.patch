@@ -5806,7 +5806,7 @@ index fa2ef60..7ba86a8 100644
  REXCVAR_DECLARE(std::string, video_driver);
  
 diff --git a/src/audio/audio_system.cpp b/src/audio/audio_system.cpp
-index 7a711a8..66e080a 100644
+index 7a711a8..ad1df91 100644
 --- a/src/audio/audio_system.cpp
 +++ b/src/audio/audio_system.cpp
 @@ -9,6 +9,10 @@
@@ -5840,7 +5840,7 @@ index 7a711a8..66e080a 100644
    while (worker_running_) {
      // These handles signify the number of submitted samples. Once we reach
      // 64 samples, we wait until our audio backend releases a semaphore
-@@ -129,17 +137,43 @@ void AudioSystem::WorkerThreadMain() {
+@@ -129,17 +137,45 @@ void AudioSystem::WorkerThreadMain() {
        continue;
      }
  
@@ -5862,12 +5862,14 @@ index 7a711a8..66e080a 100644
 +
 +      uint32_t client_callback = 0;
 +      uint32_t client_callback_arg = 0;
++      uint32_t submitted_before = 0;
 +      bool registered_active = false;
 +      {
 +        auto global_lock = global_critical_region_.Acquire();
 +        if (clients_[index].in_use && clients_[index].callback) {
 +          client_callback = clients_[index].callback;
 +          client_callback_arg = clients_[index].wrapped_callback_arg;
++          submitted_before = submitted_frames_[index];
 +          std::lock_guard<std::mutex> cb_lock(active_callback_mutex_);
 +          active_callback_index_ = index;
 +          registered_active = true;
@@ -5890,7 +5892,17 @@ index 7a711a8..66e080a 100644
          if (diag_pump_count < 10) {
            REXAPU_DEBUG("AudioWorker: dispatching callback {:08X} with arg {:08X} for client {}",
                         client_callback, client_callback_arg, index);
-@@ -155,18 +189,11 @@ void AudioSystem::WorkerThreadMain() {
+@@ -152,21 +188,21 @@ void AudioSystem::WorkerThreadMain() {
+           REXAPU_DEBUG("AudioWorker: callback returned for client {}", index);
+         }
+         diag_pump_count++;
++        {
++          auto global_lock = global_critical_region_.Acquire();
++          if (submitted_frames_[index] == submitted_before && clients_[index].in_use &&
++              clients_[index].callback == client_callback) {
++            client_semaphores_[index]->Release(1, nullptr);
++          }
++        }
        } else {
          REXAPU_DEBUG("AudioWorker: semaphore signaled for client {} but callback is 0", index);
        }
@@ -5909,7 +5921,7 @@ index 7a711a8..66e080a 100644
    }
    worker_running_ = false;
  
-@@ -213,6 +240,11 @@ void AudioSystem::Shutdown() {
+@@ -213,6 +249,11 @@ void AudioSystem::Shutdown() {
      }
      worker_thread_.reset();
    }
@@ -5921,7 +5933,7 @@ index 7a711a8..66e080a 100644
  
    // Destroy all active client drivers (closes SDL audio devices, stopping
    // callback threads) before the semaphores they reference are destroyed.
-@@ -272,18 +304,48 @@ void AudioSystem::SubmitFrame(size_t index, uint32_t samples_ptr) {
+@@ -272,18 +313,54 @@ void AudioSystem::SubmitFrame(size_t index, uint32_t samples_ptr) {
  
    auto global_lock = global_critical_region_.Acquire();
    assert_true(index < kMaximumClientCount);
@@ -5930,6 +5942,7 @@ index 7a711a8..66e080a 100644
 +    return;
 +  }
    (clients_[index].driver)->SubmitFrame(samples_ptr);
++  ++submitted_frames_[index];
  }
  
  void AudioSystem::UnregisterClient(size_t index) {
@@ -5961,22 +5974,27 @@ index 7a711a8..66e080a 100644
 +        worker_thread_ && system::XThread::IsInThread(worker_thread_.get());
 +  }
 +
++  bool callback_finished = true;
 +  if (!on_worker_thread) {
 +    std::unique_lock<std::mutex> cb_lock(active_callback_mutex_);
-+    active_callback_cv_.wait(
-+        cb_lock, [&] { return !worker_running_ || active_callback_index_ != index; });
++    callback_finished = active_callback_cv_.wait_for(cb_lock, std::chrono::seconds(2), [&] {
++      return !worker_running_ || active_callback_index_ != index;
++    });
++    if (!callback_finished) {
++      REXAPU_WARN("AudioSystem: client {} unregistered while its callback was still running", index);
++    }
 +  }
 +
 +  if (driver) {
 +    DestroyDriver(driver);
 +  }
-+  if (wrapped_arg) {
++  if (wrapped_arg && callback_finished) {
 +    memory()->SystemHeapFree(wrapped_arg);
 +  }
  
    // Drain the semaphore of its count.
    auto client_semaphore = client_semaphores_[index].get();
-@@ -292,6 +354,9 @@ void AudioSystem::UnregisterClient(size_t index) {
+@@ -292,6 +369,9 @@ void AudioSystem::UnregisterClient(size_t index) {
      wait_result = rex::thread::Wait(client_semaphore, false, std::chrono::milliseconds(0));
    } while (wait_result == rex::thread::WaitResult::kSuccess);
    assert_true(wait_result == rex::thread::WaitResult::kTimeout);
@@ -6412,7 +6430,7 @@ index a0a178d..1495b72 100644
    switch (level) {
      case AV_LOG_ERROR:
 diff --git a/include/rex/audio/audio_system.h b/include/rex/audio/audio_system.h
-index 33fd32c..dbbb1a6 100644
+index 33fd32c..610f58e 100644
 --- a/include/rex/audio/audio_system.h
 +++ b/include/rex/audio/audio_system.h
 @@ -12,6 +12,8 @@
@@ -6424,7 +6442,7 @@ index 33fd32c..dbbb1a6 100644
  #include <queue>
  
  #include <rex/kernel.h>
-@@ -96,6 +98,10 @@ class AudioSystem : public system::IAudioSystem {
+@@ -96,6 +98,11 @@ class AudioSystem : public system::IAudioSystem {
    bool paused_ = false;
    rex::thread::Fence pause_fence_;
    std::unique_ptr<rex::thread::Event> resume_event_;
@@ -6432,6 +6450,7 @@ index 33fd32c..dbbb1a6 100644
 +  std::mutex active_callback_mutex_;
 +  std::condition_variable active_callback_cv_;
 +  size_t active_callback_index_ = kMaximumClientCount;
++  uint32_t submitted_frames_[kMaximumClientCount] = {};
  };
  
  }  // namespace rex::audio

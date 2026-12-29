@@ -226,13 +226,18 @@ public class LauncherActivity extends Activity {
     }
 
     private void refresh() {
-        boolean ready = GamePaths.isGameImported(this);
+        boolean imported = GamePaths.isGameImported(this);
+        boolean ready = imported && GamePaths.hasTitleUpdate(this);
         playButton.setEnabled(ready && !importing);
         importButton.setEnabled(!importing);
         importSavesButton.setEnabled(!importing);
         exportSavesButton.setEnabled(!importing);
         if (!importing) {
-            String text = ready ? "Game imported. Ready to play." : "No game imported yet.";
+            String text = ready ? "Game imported. Ready to play."
+                    : imported ? "The Title Update (default.xexp) is missing. Copy tu/default.xexp "
+                            + "from the PC release next to default.xex in your extracted game "
+                            + "folder, then import the folder again."
+                    : "No game imported yet.";
             if (GpuDriver.lastRunLostDevice(this)) {
                 text += "\nThe last run crashed: the GPU driver (" + GpuDriver.describe(this)
                         + ") hung the GPU. If it happens again, tap Use system driver.";

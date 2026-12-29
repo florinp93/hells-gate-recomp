@@ -336,6 +336,8 @@ namespace DantesInferno
             // refresh rate; vsync keeps that vblank running at that rate.
             add("video_mode_refresh_rate", FrameRateFor(config, display).ToString(CultureInfo.InvariantCulture));
             add("vsync", "true");
+            add("game_volume", config.GameVolume.ToString(CultureInfo.InvariantCulture));
+            add("achievement_notifications", config.AchievementNotifications ? "true" : "false");
             add("show_fps_overlay", config.ShowFpsOverlay ? "true" : "false");
             add("anisotropic_override", config.AnisotropicOverride >= 0
                 ? config.AnisotropicOverride.ToString(CultureInfo.InvariantCulture)

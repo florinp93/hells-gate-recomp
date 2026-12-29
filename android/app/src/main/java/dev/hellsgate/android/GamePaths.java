@@ -80,6 +80,10 @@ final class GamePaths {
         return aspect > 16.0 / 9.0 + 0.01 ? aspect : 0.0;
     }
 
+    static boolean hasTitleUpdate(Context context) {
+        return new File(game(context), "default.xexp").isFile();
+    }
+
     static boolean isGameImported(Context context) {
         return new File(game(context), "default.xex").isFile();
     }

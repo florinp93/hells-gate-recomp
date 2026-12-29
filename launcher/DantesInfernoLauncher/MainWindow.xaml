@@ -431,6 +431,7 @@
                                             <Grid.RowDefinitions>
                                                 <RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" />
                                                 <RowDefinition Height="Auto" /><RowDefinition Height="Auto" /><RowDefinition Height="Auto" />
+                                                <RowDefinition Height="Auto" /><RowDefinition Height="Auto" />
                                             </Grid.RowDefinitions>
                                             <Label x:Name="LabelGameLanguage" Grid.Row="0" Content="Game Language:" />
                                             <ComboBox x:Name="LanguageCombo" Grid.Row="0" Grid.Column="1" Margin="8,3,0,3" />
@@ -447,6 +448,10 @@
                                                       Content="Portable mode: keep saves and settings in the game folder" />
                                             <CheckBox x:Name="LoggingEnabledCheck" Grid.Row="5" Grid.ColumnSpan="2" IsChecked="False"
                                                       Content="Detailed logging (troubleshooting; larger log files)" />
+                                            <Label x:Name="LabelGameVolume" Grid.Row="6" Content="Game Volume:" />
+                                            <ComboBox x:Name="VolumeCombo" Grid.Row="6" Grid.Column="1" Margin="8,3,0,3" />
+                                            <CheckBox x:Name="AchievementsCheck" Grid.Row="7" Grid.ColumnSpan="2" Margin="0,8,0,4"
+                                                      Content="Achievement notifications and sound" />
                                         </Grid>
                                     </GroupBox>
                                     <Grid>

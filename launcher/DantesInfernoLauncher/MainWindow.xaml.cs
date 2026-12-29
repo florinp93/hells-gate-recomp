@@ -188,6 +188,8 @@ namespace DantesInferno.Launcher
 
             FullscreenCheck.IsChecked = _config.Fullscreen;
             SmaaCheck.IsChecked = _config.Smaa;
+            PopulateVolumeCombo(_config.GameVolume);
+            AchievementsCheck.IsChecked = _config.AchievementNotifications;
             FpsOverlayCheck.IsChecked = _config.ShowFpsOverlay;
 
             ControllerFixCheck.IsChecked = _config.InputBackend.Equals("sdl", StringComparison.OrdinalIgnoreCase);
@@ -214,6 +216,18 @@ namespace DantesInferno.Launcher
             ShadowCombo.DisplayMemberPath = "Value";
             ShadowCombo.SelectedValuePath = "Key";
             ShadowCombo.SelectedValue = DisplayOptions.NormalizeShadowScale(selected);
+        }
+
+        private void PopulateVolumeCombo(int selected)
+        {
+            var values = Enumerable.Range(0, 11).Select(i => i * 10).ToList();
+            if (!values.Contains(selected))
+                values.Add(selected);
+            VolumeCombo.ItemsSource = values.OrderByDescending(v => v)
+                .Select(v => new KeyValuePair<int, string>(v, v + "%")).ToList();
+            VolumeCombo.DisplayMemberPath = "Value";
+            VolumeCombo.SelectedValuePath = "Key";
+            VolumeCombo.SelectedValue = selected;
         }
 
         private void PopulateGlyphCombo(string selected)
@@ -354,6 +368,8 @@ namespace DantesInferno.Launcher
             GlyphFamilyCombo.ToolTip = Lt(LauncherLocalizer.GlyphTooltip);
             PopulateGlyphCombo(GlyphFamilyCombo.SelectedValue as string ?? _config.GlyphFamily);
             LoggingEnabledCheck.Content = Lt(LauncherLocalizer.CheckLogging);
+            LabelGameVolume.Content = Lt(LauncherLocalizer.LabelGameVolume);
+            AchievementsCheck.Content = Lt(LauncherLocalizer.CheckAchievements);
             PortableCheck.Content = Lt(LauncherLocalizer.CheckPortable);
             PortableCheck.ToolTip = Lt(LauncherLocalizer.PortableTooltip);
             SettingsAppliedNoteText.Text = Lt(LauncherLocalizer.SettingsAppliedNote);
@@ -597,6 +613,9 @@ namespace DantesInferno.Launcher
             _config.GlyphFamily = GlyphFamilyCombo.SelectedValue as string ?? "auto";
 
             _config.DetailedLogging = LoggingEnabledCheck.IsChecked ?? false;
+            if (VolumeCombo.SelectedValue is int volume)
+                _config.GameVolume = volume;
+            _config.AchievementNotifications = AchievementsCheck.IsChecked ?? true;
 
             if (LanguageCombo.SelectedValue is uint langId)
                 _config.UserLanguage = langId;
@@ -1356,6 +1375,8 @@ namespace DantesInferno.Launcher
             _config.AnisotropicOverride = -1;
             _config.Fullscreen = true;
             _config.InputBackend = "sdl";
+            _config.GameVolume = 100;
+            _config.AchievementNotifications = true;
             PopulateControls();
             MessageBox.Show("Recommended settings applied.", "Recommended",
                 MessageBoxButton.OK, MessageBoxImage.Information);

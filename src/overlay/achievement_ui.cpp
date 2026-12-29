@@ -3,6 +3,7 @@
 #include "achievement_sound.h"
 #include "overlay_style.h"
 
+#include <rex/cvar.h>
 #include <rex/ui/immediate_drawer.h>
 
 #include <algorithm>
@@ -12,6 +13,9 @@
 #include <numbers>
 #include <string>
 #include <vector>
+
+REXCVAR_DEFINE_BOOL(achievement_notifications, true, "UI",
+                    "Show a notification and play a sound when an achievement unlocks");
 
 namespace overlay {
 
@@ -98,6 +102,7 @@ AchievementToast::AchievementToast(rex::ui::ImGuiDrawer* drawer,
     : rex::ui::AchievementNotificationDialog(drawer), icons_(icon_drawer, runtime) {}
 
 void AchievementToast::Push(const rex::system::AchievementEvent& event) {
+  if (!REXCVAR_GET(achievement_notifications)) return;
   std::lock_guard lock(mutex_);
   queue_.push_back({event, std::nullopt});
 }
