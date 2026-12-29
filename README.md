@@ -107,7 +107,7 @@ options as command-line flags.
 
 | Setting | Flag | Notes |
 |---|---|---|
-| Resolution | `--dante_resolution=WIDTHxHEIGHT` | Defaults to your display's native resolution |
+| Resolution | `--dante_resolution=WIDTHxHEIGHT` | Defaults to the window's size, which in fullscreen is your display's resolution |
 | Frame rate | `--video_mode_refresh_rate=60` | 60 / 120 / 180 / 240. Use multiples of 60 |
 | SMAA | `--dante_smaa=true` | On by default |
 | Shadow quality | `--dante_shadow_scale=2` | Shadow map scale, 1–4 |

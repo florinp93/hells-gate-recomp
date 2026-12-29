@@ -26,6 +26,10 @@
 #include <utility>
 #include <vector>
 
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
 namespace {
 
 constexpr uint32_t kOptionsVtable = 0x82162048u;
@@ -84,6 +88,18 @@ std::set<uint32_t> g_video_screens;
 
 Display QueryDisplay() {
   Display d;
+#ifdef _WIN32
+  // Not from SDL: the window belongs to rexruntime's copy, and this one has no
+  // video subsystem running.
+  DEVMODEW mode = {};
+  mode.dmSize = sizeof(mode);
+  if (EnumDisplaySettingsW(nullptr, ENUM_CURRENT_SETTINGS, &mode) && mode.dmPelsWidth &&
+      mode.dmPelsHeight) {
+    d.width = int(mode.dmPelsWidth);
+    d.height = int(mode.dmPelsHeight);
+    if (mode.dmDisplayFrequency > 1) d.refresh = int(mode.dmDisplayFrequency);
+  }
+#else
   if (const SDL_DisplayMode* mode = SDL_GetDesktopDisplayMode(SDL_GetPrimaryDisplay())) {
     if (mode->w > 0 && mode->h > 0) {
       d.width = mode->w;
@@ -91,6 +107,7 @@ Display QueryDisplay() {
     }
     if (mode->refresh_rate > 1.0f) d.refresh = int(std::lround(mode->refresh_rate));
   }
+#endif
   return d;
 }
 
@@ -161,11 +178,18 @@ void BuildSettings() {
     std::vector<std::pair<int, int>> sizes = {{display.width, display.height}};
     const int common[][2] = {{1280, 720},  {1600, 900},  {1920, 1080}, {2560, 1440}, {3840, 2160},
                              {1440, 1080}, {1600, 1200}, {1920, 1440}, {1920, 1200}, {2560, 1600},
-                             {2560, 1080}, {3440, 1440}, {5120, 2160}, {3840, 1080}, {5120, 1440}};
+                             {2560, 1080}, {3440, 1440}, {5120, 2160}, {3840, 1080}, {5120, 1440},
+                             {7680, 2160}};
     for (const auto& c : common) {
       if (std::find(sizes.begin(), sizes.end(), std::make_pair(c[0], c[1])) == sizes.end()) {
         sizes.emplace_back(c[0], c[1]);
       }
+    }
+    // One set in the config or on the command line.
+    if (int w = 0, h = 0;
+        ParseResolution(rex::cvar::Query<std::string>("dante_resolution"), w, h) &&
+        std::find(sizes.begin(), sizes.end(), std::make_pair(w, h)) == sizes.end()) {
+      sizes.emplace_back(w, h);
     }
     for (const auto& [w, h] : sizes) s.options.push_back({Resolution(w, h)});
     s.current = [sizes] {
