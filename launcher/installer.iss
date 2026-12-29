@@ -4,7 +4,7 @@
 #define MyAppPublisher "florinp93"
 #define MyAppURL "https://github.com/florinp93/hells-gate-recomp"
 #define MyAppExeName "DantesInfernoLauncher.exe"
-#define MyAppVersion "0.8.8-beta"
+#define MyAppVersion "0.8.9-beta"
 
 [Setup]
 AppId={{DANTES-INFERNO-PC-PORT}}
