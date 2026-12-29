@@ -669,50 +669,6 @@ index 50638d6..b4ead81 100644
  namespace rex {
  namespace ui {
  
-diff --git a/src/audio/audio_system.cpp b/src/audio/audio_system.cpp
-index 1eef389..34fb93d 100644
---- a/src/audio/audio_system.cpp
-+++ b/src/audio/audio_system.cpp
-@@ -9,6 +9,10 @@
-  * @modified    Tom Clay, 2026 - Adapted for ReXGlue runtime
-  */
- 
-+#include <algorithm>
-+#include <chrono>
-+#include <thread>
-+
- #include <rex/assert.h>
- #include <rex/audio/audio_driver.h>
- #include <rex/audio/audio_system.h>
-@@ -102,6 +106,15 @@ void AudioSystem::WorkerThreadMain() {
- 
-   // Main run loop.
-   uint32_t diag_pump_count = 0;
-+  // Host audio APIs take several frames at a time (AAudio on Android mixes
-+  // 20 ms, nearly four frames, per pass), so the semaphores can release in a
-+  // burst. Games that wake their mixer from the callback with an auto-reset
-+  // event then see one wake-up for the whole burst, mix one frame and hand
-+  // over silence for the rest, heard as crackling. Space the callbacks a
-+  // little under one frame apart, as the console delivered them; the slack
-+  // lets the queue refill after a late callback.
-+  constexpr auto kCallbackSpacing = std::chrono::microseconds(256 * 1000000 / 48000 * 9 / 10);
-+  auto next_callback = std::chrono::steady_clock::now();
-   while (worker_running_) {
-     // These handles signify the number of submitted samples. Once we reach
-     // 64 samples, we wait until our audio backend releases a semaphore
-@@ -132,6 +145,12 @@ void AudioSystem::WorkerThreadMain() {
-     if (result.first == rex::thread::WaitResult::kSuccess) {
-       auto index = result.second;
- 
-+      // Before reading the client: unregistering frees the callback argument,
-+      // so it must not change hands while this waits.
-+      std::this_thread::sleep_until(next_callback);
-+      next_callback =
-+          std::max(next_callback, std::chrono::steady_clock::now()) + kCallbackSpacing;
-+
-       auto global_lock = global_critical_region_.Acquire();
-       uint32_t client_callback = clients_[index].callback;
-       uint32_t client_callback_arg = clients_[index].wrapped_callback_arg;
 diff --git a/src/core/CMakeLists.txt b/src/core/CMakeLists.txt
 index 1ddafd0..29fcec5 100644
 --- a/src/core/CMakeLists.txt
@@ -786,64 +742,6 @@ index fcfd6c9..070e301 100644
    }
  }
  
-diff --git a/src/core/exception_handler_posix.cpp b/src/core/exception_handler_posix.cpp
-index 8b1c76a..e9f0d18 100644
---- a/src/core/exception_handler_posix.cpp
-+++ b/src/core/exception_handler_posix.cpp
-@@ -23,6 +23,9 @@
- 
- #include <cstdint>
- #include <cstring>
-+#include <atomic>
-+#include <cstdio>
-+#include <dlfcn.h>
- 
- #include <rex/assert.h>
- #include <rex/logging.h>
-@@ -417,6 +420,43 @@ static void ExceptionHandlerCallback(int signal_number, siginfo_t* signal_info,
-       return;
-     }
-   }
-+
-+#if defined(__ANDROID__)
-+  // No handler claimed the fault. Returning would re-execute the faulting
-+  // instruction forever (a silent hang at 100% CPU). Report it and hand the
-+  // signal to the previous handler (Android's crash reporting) instead.
-+  {
-+    static std::atomic<int> reports{0};
-+    if (reports.fetch_add(1) < 3) {
-+      uint64_t pc = 0, lr = 0;
-+#if REX_ARCH_ARM64
-+      pc = thread_context.pc;
-+      lr = thread_context.x[30];
-+#endif
-+      auto describe = [](uint64_t a, char* out, size_t n) {
-+        Dl_info d{};
-+        if (a && dladdr(reinterpret_cast<void*>(a), &d) && d.dli_fname) {
-+          const char* b = strrchr(d.dli_fname, '/');
-+          snprintf(out, n, "%s+0x%llx %s", b ? b + 1 : d.dli_fname,
-+                   (unsigned long long)(a - reinterpret_cast<uint64_t>(d.dli_fbase)),
-+                   d.dli_sname ? d.dli_sname : "");
-+        } else {
-+          snprintf(out, n, "0x%llx", (unsigned long long)a);
-+        }
-+      };
-+      char pcs[256], lrs[256];
-+      describe(pc, pcs, sizeof pcs);
-+      describe(lr & 0x7FFFFFFFFFull, lrs, sizeof lrs);
-+      REXLOG_ERROR("UNHANDLED HOST FAULT signal {} addr {:016X} pc {} lr {}", signal_number,
-+                   reinterpret_cast<uint64_t>(signal_info->si_addr), pcs, lrs);
-+      rex::FlushLogging();
-+    }
-+    struct sigaction* original =
-+        signal_number == SIGSEGV ? &original_sigsegv_handler_ : &original_sigill_handler_;
-+    sigaction(signal_number, original, nullptr);
-+    // Returning now re-executes the instruction under the original handler.
-+  }
-+#endif
- }
- 
- void ExceptionHandler::Install(Handler fn, void* data) {
 diff --git a/src/core/fiber_android.cpp b/src/core/fiber_android.cpp
 new file mode 100644
 index 0000000..d9ce3cb
@@ -1410,7 +1308,7 @@ index b52bf39..01fcde9 100644
  }
  
 diff --git a/src/core/threading_posix.cpp b/src/core/threading_posix.cpp
-index 9ac8d15..fb4aac4 100644
+index 5e37ccc..ac02c15 100644
 --- a/src/core/threading_posix.cpp
 +++ b/src/core/threading_posix.cpp
 @@ -45,7 +45,6 @@ static_assert(REX_PLATFORM_LINUX || REX_PLATFORM_MAC, "This file is POSIX-only")
@@ -1439,146 +1337,15 @@ index 9ac8d15..fb4aac4 100644
      auto native_mutex = static_cast<pthread_mutex_t*>(mutex_.native_handle());
      int lock_result = pthread_mutex_lock(native_mutex);
      if (lock_result == EOWNERDEAD) {
-@@ -335,16 +334,29 @@ class PosixConditionBase {
-                         ? std::chrono::steady_clock::time_point::max()
-                         : start_time + timeout;
- 
-+    // Register before the first check so a signal racing with it bumps the
-+    // generation (see NotifyWaiters).
-+    multi_waiters_.fetch_add(1);
-+    struct MultiWaiterGuard {
-+      ~MultiWaiterGuard() { multi_waiters_.fetch_sub(1); }
-+    } multi_waiter_guard;
-+
-+    std::vector<std::unique_lock<std::mutex>> locks;
-+    locks.reserve(handles.size());
-+
-     while (true) {
-+      uint64_t generation;
-+      {
-+        std::lock_guard<std::mutex> lock(multi_wait_mutex_);
-+        generation = multi_wait_generation_;
-+      }
-+
-       size_t first_signaled = std::numeric_limits<size_t>::max();
-       bool condition_met = false;
+@@ -357,7 +356,7 @@ class PosixConditionBase {
        bool all_locked = true;
  
--      std::vector<std::unique_lock<std::mutex>> locks;
--      locks.reserve(handles.size());
--
        for (size_t i = 0; i < handles.size(); ++i) {
 -#if REX_PLATFORM_LINUX
 +#if REX_PLATFORM_LINUX && !REX_PLATFORM_ANDROID  // bionic: no robust mutexes
          auto native_mutex = static_cast<pthread_mutex_t*>(handles[i]->mutex_.native_handle());
          int result = pthread_mutex_trylock(native_mutex);
          if (result == 0 || result == EOWNERDEAD) {
-@@ -411,13 +423,15 @@ class PosixConditionBase {
-         return std::make_pair<WaitResult, size_t>(WaitResult::kTimeout, 0);
-       }
- 
--      if (timeout == std::chrono::milliseconds::max()) {
--        std::this_thread::sleep_for(std::chrono::milliseconds(1));
--      } else {
--        auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(end_time - now);
--        auto sleep_time = std::min(remaining, std::chrono::milliseconds(1));
--        std::this_thread::sleep_for(sleep_time);
--      }
-+      // Sleep until any handle changes state or the deadline passes. The old
-+      // code slept duration_cast<milliseconds>(remaining), which is 0 when
-+      // under 1 ms is left, so the 1 ms alertable slices spun the whole time.
-+      // The 10 ms cap is a safety net for state changes that skip
-+      // NotifyWaiters.
-+      auto wake_time = std::min(end_time, now + std::chrono::milliseconds(10));
-+      std::unique_lock<std::mutex> lock(multi_wait_mutex_);
-+      multi_wait_cond_.wait_until(lock, wake_time,
-+                                  [&] { return multi_wait_generation_ != generation; });
-     }
-   }
- 
-@@ -428,8 +442,28 @@ class PosixConditionBase {
-  protected:
-   inline virtual bool signaled() const = 0;
-   inline virtual void post_execution() = 0;
-+
-+  // Wakes Wait() on this handle and every WaitMultiple(). Call with mutex_
-+  // held, right after the handle may have become signaled.
-+  void NotifyWaiters() {
-+    cond_.notify_all();
-+    if (multi_waiters_.load() != 0) {
-+      {
-+        std::lock_guard<std::mutex> lock(multi_wait_mutex_);
-+        ++multi_wait_generation_;
-+      }
-+      multi_wait_cond_.notify_all();
-+    }
-+  }
-+
-   std::condition_variable cond_;
-   std::mutex mutex_;
-+
-+  // Shared by all handles so WaitMultiple() can block on one condition.
-+  static inline std::mutex multi_wait_mutex_;
-+  static inline std::condition_variable multi_wait_cond_;
-+  static inline uint64_t multi_wait_generation_ = 0;  // Protected by multi_wait_mutex_
-+  static inline std::atomic<uint32_t> multi_waiters_{0};
- };
- 
- // There really is no native POSIX handle for a single wait/signal construct
-@@ -449,7 +483,7 @@ class PosixCondition<Event> : public PosixConditionBase {
-   bool Signal() override {
-     auto lock = std::unique_lock<std::mutex>(mutex_);
-     signal_ = true;
--    cond_.notify_all();
-+    NotifyWaiters();
-     return true;
-   }
- 
-@@ -486,7 +520,7 @@ class PosixCondition<Semaphore> : public PosixConditionBase {
-       *out_previous_count = count_;
-     }
-     count_ += release_count;
--    cond_.notify_all();
-+    NotifyWaiters();
-     return true;
-   }
- 
-@@ -518,7 +552,7 @@ class PosixCondition<Mutant> : public PosixConditionBase {
-       --count_;
-       // Free to be acquired by another thread
-       if (count_ == 0) {
--        cond_.notify_all();
-+        NotifyWaiters();
-       }
-       return true;
-     }
-@@ -550,7 +584,7 @@ class PosixCondition<Timer> : public PosixConditionBase {
-   bool Signal() override {
-     std::lock_guard<std::mutex> lock(mutex_);
-     signal_ = true;
--    cond_.notify_all();
-+    NotifyWaiters();
-     return true;
-   }
- 
-@@ -978,7 +1012,7 @@ class PosixCondition<Thread> : public PosixConditionBase {
- 
-       exit_code_ = exit_code;
-       signaled_ = true;
--      cond_.notify_all();
-+      NotifyWaiters();
-     }
-     if (is_current_thread) {
-       pthread_exit(reinterpret_cast<void*>(exit_code));
-@@ -1448,7 +1482,7 @@ void* PosixCondition<Thread>::ThreadStartRoutine(void* parameter) {
-     std::unique_lock<std::mutex> lock(thread->handle_.mutex_);
-     thread->handle_.exit_code_ = 0;
-     thread->handle_.signaled_ = true;
--    thread->handle_.cond_.notify_all();
-+    thread->handle_.NotifyWaiters();
-   }
- 
-   current_thread_ = nullptr;
 diff --git a/src/graphics/CMakeLists.txt b/src/graphics/CMakeLists.txt
 index a595861..051ea22 100644
 --- a/src/graphics/CMakeLists.txt
