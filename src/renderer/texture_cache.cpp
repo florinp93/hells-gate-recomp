@@ -24,6 +24,7 @@
 #include <fmt/format.h>
 
 #include <algorithm>
+#include <cmath>
 #include <array>
 #include <cstring>
 #include <exception>
@@ -246,6 +247,7 @@ struct TextureCache::Impl {
   std::unordered_map<uint64_t, GuestTextureEntry> textures;
   std::unordered_map<ViewKey, dl::RefCntAutoPtr<dl::ITextureView>, ViewKeyHash> views;
   std::unordered_map<uint64_t, dl::RefCntAutoPtr<dl::ISampler>> samplers;
+  int8_t lod_bias_steps = 0;  // sixteenths
   std::set<uint32_t> reported_formats;
   std::vector<uint8_t> staging;
   uint32_t uploads = 0, resolved_hits = 0, unsupported = 0;
@@ -850,6 +852,10 @@ dl::ITextureView* TextureCache::Impl::View3D(const uint32_t fetch_dwords[6], con
   return m.View(entry.texture, swizzle, dl::RESOURCE_DIM_TEX_3D, view_format);
 }
 
+void TextureCache::SetLodBias(float bias) {
+  impl_->lod_bias_steps = int8_t(std::lround(std::clamp(bias, -7.0f, 7.0f) * 16.0f));
+}
+
 dl::ISampler* TextureCache::GetSampler(const uint32_t fetch_dwords[6], uint32_t mag_filter,
                                        uint32_t min_filter, uint32_t mip_filter,
                                        uint32_t aniso_filter) {
@@ -883,7 +889,7 @@ dl::ISampler* TextureCache::GetSampler(const uint32_t fetch_dwords[6], uint32_t 
   uint64_t key = mag_filter | (min_filter << 2) | (mip_filter << 4) | (aniso_filter << 6) |
                  (uint32_t(clamp_x) << 9) | (uint32_t(clamp_y) << 12) | (uint32_t(clamp_z) << 15) |
                  (uint64_t(mip_min) << 18) | (uint64_t(mip_max) << 22) |
-                 (uint64_t(border_color) << 26);
+                 (uint64_t(border_color) << 26) | (uint64_t(uint8_t(m.lod_bias_steps)) << 32);
   auto it = m.samplers.find(key);
   if (it != m.samplers.end()) return it->second;
 
@@ -892,6 +898,7 @@ dl::ISampler* TextureCache::GetSampler(const uint32_t fetch_dwords[6], uint32_t 
                                                         : dl::FILTER_TYPE_POINT;
   };
   dl::SamplerDesc desc;
+  desc.MipLODBias = float(m.lod_bias_steps) / 16.0f;
   desc.MagFilter = filter(mag_filter);
   desc.MinFilter = filter(min_filter);
   desc.MipFilter = filter(mip_filter);

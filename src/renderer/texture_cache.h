@@ -64,6 +64,9 @@ class TextureCache {
   Diligent::ISampler* GetSampler(const uint32_t fetch[6], uint32_t mag_filter, uint32_t min_filter,
                                  uint32_t mip_filter, uint32_t aniso_filter);
 
+  // Added to the mip level of every sampler from now on (scene upscaling).
+  void SetLodBias(float bias);
+
   void ForgetTexture(Diligent::ITexture* texture);
 
   struct Counts {

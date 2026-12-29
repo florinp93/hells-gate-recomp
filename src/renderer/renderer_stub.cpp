@@ -16,6 +16,7 @@ void SetOverlayFrameRequest(std::function<void()>) {}
 void SetButtonGlyphStyleSource(std::function<GlyphStyle()>) {}
 void SetButtonGlyphBindingsSource(std::function<KeyBindings()>) {}
 PresentCount PresentedFrames() { return {}; }
+double GameDisplayAspect() { return 0.0; }
 
 std::unique_ptr<rex::ui::ImmediateTexture> OverlayDrawer::CreateTexture(
     uint32_t, uint32_t, rex::ui::ImmediateTextureFilter, bool, const uint8_t*) {

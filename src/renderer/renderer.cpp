@@ -2,13 +2,16 @@
 #include "path_util.h"
 
 #include "button_glyphs.h"
+#include "dlss.h"
 #include "draw_renderer.h"
 #include "guest_gpu_state.h"
 #include "guest_memory.h"
 #include "mod_loader.h"
+#include "motion_pass.h"
 #include "png_dump.h"
 #include "render_stats.h"
 #include "pipeline_storage.h"
+#include "scene_pass.h"
 #include "shader_cache.h"
 #include "smaa_pass.h"
 #include "swizzle.h"
@@ -83,7 +86,7 @@ REXCVAR_DEFINE_INT32(dante_resolution_scale, 1, "Graphics",
                      "(2: 1280x720 -> 2560x1440); read at startup")
     .range(1, 4);
 
-REXCVAR_DEFINE_STRING(dante_resolution, "", "Graphics",
+REXCVAR_DEFINE_STRING(dante_resolution, "auto", "Graphics",
                       "renderer=dante: render resolution, 'WxH' (e.g. 1920x1080, 3440x1440) or "
                       "'auto' (window size). Any aspect other than 16:9 sets the game's display "
                       "aspect. Overrides dante_resolution_scale");
@@ -95,6 +98,40 @@ REXCVAR_DEFINE_INT32(dante_shadow_scale, 2, "Graphics",
 
 REXCVAR_DEFINE_BOOL(dante_smaa, true, "Graphics",
                     "renderer=dante: SMAA anti-aliasing of the presented frame");
+
+REXCVAR_DEFINE_BOOL(dante_hdr, false, "Graphics",
+                    "renderer=dante: native HDR10 output: the scene keeps its highlights in FP16 "
+                    "and the swap chain is 10-bit PQ / BT.2020. Needs HDR on in the system's "
+                    "display settings");
+
+REXCVAR_DEFINE_DOUBLE(dante_hdr_peak_nits, 1000.0, "Graphics",
+                      "HDR: peak brightness of the display in nits")
+    .range(250.0, 10000.0);
+
+REXCVAR_DEFINE_DOUBLE(dante_hdr_paper_white_nits, 200.0, "Graphics",
+                      "HDR: brightness of white in the 3D scene and movies, in nits")
+    .range(48.0, 1000.0);
+
+REXCVAR_DEFINE_DOUBLE(dante_hdr_ui_nits, 200.0, "Graphics",
+                      "HDR: brightness of white in menus and the HUD, in nits")
+    .range(48.0, 1000.0);
+
+REXCVAR_DEFINE_INT32(dante_dlss, 0, "Graphics",
+                     "renderer=dante: NVIDIA DLSS Super Resolution to dante_resolution: 0 off, "
+                     "1 DLAA, 2 quality, 3 balanced, 4 performance, 5 ultra performance")
+    .range(0, 5);
+
+REXCVAR_DEFINE_BOOL(dante_dlss_nr, false, "Graphics",
+                    "renderer=dante: DLSS 5 neural rendering. Needs nvngx_dlssnr.dll (not "
+                    "included) next to the exe and a GeForce RTX 50 series card");
+
+REXCVAR_DEFINE_INT32(dante_dlss_nr_style, 0, "Graphics",
+                     "DLSS 5 neural rendering style: 0 default, 1 natural, 2 cinematic")
+    .range(0, 2);
+
+REXCVAR_DEFINE_DOUBLE(dante_dlss_nr_intensity, 1.0, "Graphics",
+                      "DLSS 5 neural rendering strength")
+    .range(0.0, 1.0);
 
 REXCVAR_DEFINE_BOOL(dante_depth_float, false, "Diagnostics",
                     "renderer=dante: 32-bit float depth for every depth buffer, as on GPUs "
@@ -136,11 +173,13 @@ struct RenderTargetKey {
   uint32_t pitch;
   uint32_t format;
   bool depth;
+  bool output = false;  // of the output phase (BeginOutputPhase)
   bool operator==(const RenderTargetKey&) const = default;
 };
 struct RenderTargetKeyHash {
   size_t operator()(const RenderTargetKey& k) const {
-    return (size_t(k.base_tile) << 32) ^ (size_t(k.pitch) << 16) ^ (k.format << 1) ^ k.depth;
+    return (size_t(k.base_tile) << 32) ^ (size_t(k.pitch) << 16) ^ (k.format << 1) ^ k.depth ^
+           (size_t(k.output) << 60);
   }
 };
 
@@ -172,12 +211,13 @@ struct ResolveTargetKey {
   uint32_t guest_format;
   // 0 for 2D destinations, 1 + slice for a slice of a 3D texture.
   uint32_t slice = 0;
+  bool output = false;  // resolved in the output phase
   bool operator==(const ResolveTargetKey&) const = default;
 };
 struct ResolveTargetKeyHash {
   size_t operator()(const ResolveTargetKey& k) const {
     return (size_t(k.address) << 24) ^ (size_t(k.width) << 12) ^ k.height ^
-           (size_t(k.guest_format) << 40) ^ (size_t(k.slice) << 48);
+           (size_t(k.guest_format) << 40) ^ (size_t(k.slice) << 48) ^ (size_t(k.output) << 60);
   }
 };
 struct ResolveTarget {
@@ -189,6 +229,7 @@ struct ResolveTarget {
   // Last resolve had RB_COPY_DEST_INFO.copy_dest_swap: guest memory holds
   // red and blue exchanged relative to the host texture.
   bool rb_swap = false;
+  uint64_t sequence = 0;  // of the last resolve into it
   // Write-back to guest memory: staging copy, fence value it waits for (0 =
   // none pending) and the destination fetch constant.
   dl::RefCntAutoPtr<dl::ITexture> staging;
@@ -263,6 +304,11 @@ struct RenderScale {
 // and renders anamorphically to fill the full box without letterboxing.
 RenderScale ComputeRenderScale(rex::ui::Window* window, double aspect) {
   std::string mode = REXCVAR_GET(dante_resolution);
+  // A dante_resolution_scale that was set wins over the 'auto' default.
+  if (rex::cvar::GetFlagSource("dante_resolution") == rex::cvar::Source::kDefault &&
+      rex::cvar::GetFlagSource("dante_resolution_scale") != rex::cvar::Source::kDefault) {
+    mode.clear();
+  }
   uint32_t width = 0, height = 0;
   if (mode == "auto") {
     if (window) {
@@ -316,10 +362,6 @@ void SetStartupModeFlags(const RenderScale& scale) {
     rex::cvar::SetFlagByName("video_mode_width", "640");
     rex::cvar::SetFlagByName("video_mode_height", "480");
   }
-  rex::cvar::SetFlagByName("ultrawide_target_aspect",
-                           std::abs(scale.display_aspect - 16.0 / 9.0) > 0.01
-                               ? fmt::format("{:.4f}", scale.display_aspect)
-                               : std::string("0"));
 }
 
 void RememberScaleInputs() {
@@ -330,6 +372,10 @@ void RememberScaleInputs() {
 }
 
 std::unique_ptr<VulkanDevice> g_device;
+// HDR and DLSS split the frame: the 3D scene is drawn at g_scale_x/y, then
+// BeginOutputPhase turns it into the image that the rest of the frame (HUD,
+// menus, calibration) draws on, at the output resolution in targets of its own.
+bool g_output_phase = false;
 uint64_t g_frame = 0;
 bool g_log_this_frame = false;
 // First frame of an F8 capture: every resolve output and the front buffer are
@@ -377,6 +423,18 @@ struct Precompile {
 };
 Precompile g_precompile;
 std::unique_ptr<TextureCache> g_texture_cache;
+
+// The last resolve to this texture, of either phase.
+ResolveTarget* FindResolveTarget(ResolveTargetKey key) {
+  ResolveTarget* found = nullptr;
+  for (bool output : {false, true}) {
+    key.output = output;
+    auto it = g_resolve_targets.find(key);
+    if (it == g_resolve_targets.end() || !it->second.texture) continue;
+    if (!found || it->second.sequence > found->sequence) found = &it->second;
+  }
+  return found;
+}
 
 // Views of front buffer textures with the front buffer's swizzle.
 struct FrontViewKey {
@@ -521,17 +579,30 @@ void ClearNewTexture(dl::ITexture* texture, bool depth) {
   }
 }
 
+// The colour surface the frame is composed in: 1280x720 8_8_8_8.
+bool IsFrameColor(const SurfaceDesc& s) {
+  return !s.depth && s.format <= 1 && s.pitch == 1280 && s.height >= 720;
+}
+
 RenderTarget* GetRenderTarget(const SurfaceDesc& s) {
-  RenderTargetKey key{s.base_tile, s.pitch, s.format, s.depth};
+  RenderTargetKey key{s.base_tile, s.pitch, s.format, s.depth, g_output_phase};
+  const dl::TEXTURE_FORMAT format = s.depth                                  ? DepthFormat(s.format)
+                                    : IsFrameColor(s) && g_device->HdrActive()
+                                        ? dl::TEX_FORMAT_RGBA16_FLOAT
+                                        : ColorFormat(s.format);
   Scale scale{g_scale_x, g_scale_y};
-  if (g_shadow_map_factor != 1.0f && g_shadow_maps.count(key)) {
+  if (g_shadow_map_factor != 1.0f &&
+      g_shadow_maps.count({s.base_tile, s.pitch, s.format, s.depth})) {
     scale = ShadowMapScale();
     // Within the device's largest texture.
     float limit = 16384.0f / float(std::max(s.width, s.height));
     scale.x = scale.y = std::min(scale.x, limit);
   }
   RenderTarget& rt = g_render_targets[key];
-  if (rt.texture && rt.width == s.width && rt.height >= s.height && rt.scale == scale) return &rt;
+  if (rt.texture && rt.width == s.width && rt.height >= s.height && rt.scale == scale &&
+      rt.format == format) {
+    return &rt;
+  }
   dl::TextureDesc desc;
   desc.Name = s.depth ? "EdramDepth" : "EdramColor";
   desc.Type = dl::RESOURCE_DIM_TEX_2D;
@@ -539,7 +610,7 @@ RenderTarget* GetRenderTarget(const SurfaceDesc& s) {
   desc.Width = scale.HostX(s.width);
   desc.Height = scale.HostY(height);
   desc.MipLevels = 1;
-  desc.Format = s.depth ? DepthFormat(s.format) : ColorFormat(s.format);
+  desc.Format = format;
   desc.BindFlags =
       (s.depth ? dl::BIND_DEPTH_STENCIL : dl::BIND_RENDER_TARGET) | dl::BIND_SHADER_RESOURCE;
   desc.Usage = dl::USAGE_DEFAULT;
@@ -565,19 +636,23 @@ RenderTarget* GetRenderTarget(const SurfaceDesc& s) {
   return &rt;
 }
 
-// `scale` is the scale of the render target being resolved.
+// `scale` is the scale of the render target being resolved; hdr: it is FP16
+// in place of 8_8_8_8, and so is the copy of a whole frame.
 ResolveTarget* GetResolveTarget(uint32_t address, uint32_t width, uint32_t height,
-                                uint32_t guest_format, uint32_t slice, Scale scale) {
-  ResolveTargetKey key{address, width, height, guest_format, slice};
+                                uint32_t guest_format, uint32_t slice, Scale scale, bool hdr) {
+  ResolveTargetKey key{address, width, height, guest_format, slice, g_output_phase};
+  const dl::TEXTURE_FORMAT format = hdr && guest_format == 6 && !slice && width >= 1280
+                                        ? dl::TEX_FORMAT_RGBA16_FLOAT
+                                        : ResolveTargetFormat(guest_format);
   ResolveTarget& t = g_resolve_targets[key];
-  if (t.texture && t.scale == scale) return &t;
+  if (t.texture && t.scale == scale && t.format == format) return &t;
   dl::TextureDesc desc;
   desc.Name = "ResolveTarget";
   desc.Type = dl::RESOURCE_DIM_TEX_2D;
   desc.Width = scale.HostX(width);
   desc.Height = scale.HostY(height);
   desc.MipLevels = 1;
-  desc.Format = ResolveTargetFormat(guest_format);
+  desc.Format = format;
   desc.BindFlags = dl::BIND_SHADER_RESOURCE | dl::BIND_RENDER_TARGET;
   desc.Usage = dl::USAGE_DEFAULT;
   bool recreated = t.texture != nullptr;
@@ -683,6 +758,29 @@ void main() {
   out_depth = texelFetch(sampler2D(g_Depth, g_Point), texel, 0).r;
 }
 )";
+
+// The HDR frame into an 8-bit resolve target (readbacks, small copies).
+DepthPass g_color_copy;
+
+constexpr char kColorCopyPS[] = R"(#version 450
+layout(binding = 0) uniform texture2D g_Color;
+layout(binding = 1) uniform sampler g_Point;
+layout(std140, binding = 2) uniform CopyParams { ivec4 g_SourceOffset; };
+layout(location = 0) out vec4 out_color;
+void main() {
+  out_color = texelFetch(sampler2D(g_Color, g_Point),
+                         ivec2(gl_FragCoord.xy) + g_SourceOffset.xy, 0);
+}
+)";
+
+void CopyColor(RenderTarget& color, dl::ITexture* dest, uint32_t x1, uint32_t y1, uint32_t x2,
+               uint32_t y2, uint32_t dst_x, uint32_t dst_y) {
+  DepthPass& d = g_color_copy;
+  if (!EnsureDepthPass(d, "ColorCopy", kColorCopyPS, dl::TEX_FORMAT_RGBA8_UNORM)) return;
+  d.srb->GetVariableByName(dl::SHADER_TYPE_PIXEL, "g_Color")
+      ->Set(color.texture->GetDefaultView(dl::TEXTURE_VIEW_SHADER_RESOURCE));
+  RunDepthPass(d, dest, x1, y1, x2, y2, dst_x, dst_y);
+}
 
 void CopyDepth(RenderTarget& depth, dl::ITexture* dest, uint32_t x1, uint32_t y1, uint32_t x2,
                uint32_t y2, uint32_t dst_x, uint32_t dst_y) {
@@ -999,18 +1097,117 @@ bool ParseDrawPacket(const uint8_t* base, uint32_t dev, uint32_t& initiator, uin
   return false;
 }
 
+// The 3D scene of the current frame.
+struct SceneState {
+  bool split = false;     // HDR or DLSS: the frame has an output phase
+  bool temporal = false;  // jittered, with motion vectors
+  DlssMode mode = DlssMode::kOff;
+  bool neural = false;
+  float jitter_x = 0.0f, jitter_y = 0.0f;  // render pixels
+  float lod_bias = 0.0f;
+  uint32_t draws = 0;            // into the frame's colour target, before the output phase
+  RenderTargetKey depth_key{};   // the depth surface they used
+  bool resolved = false;         // the frame's colour went to resolve_key
+  ResolveTargetKey resolve_key{};
+  bool upscaled = false;  // DLSS wrote the last image
+  bool had_scene = false, reset = true;
+  dl::RefCntAutoPtr<dl::ITexture> depth, motion;
+};
+SceneState g_scene;
+std::unique_ptr<Dlss> g_dlss;
+std::unique_ptr<MotionPass> g_motion;
+std::unique_ptr<ScenePass> g_scene_pass;
+uint64_t g_resolve_sequence = 0;
+
+HdrSettings CurrentHdrSettings() {
+  HdrSettings hdr;
+  hdr.enabled = REXCVAR_GET(dante_hdr);
+  hdr.peak_nits = float(REXCVAR_GET(dante_hdr_peak_nits));
+  hdr.paper_white_nits = float(REXCVAR_GET(dante_hdr_paper_white_nits));
+  hdr.ui_nits = float(REXCVAR_GET(dante_hdr_ui_nits));
+  return hdr;
+}
+
+// Scale of the 3D scene: the output's, or DLSS's render resolution.
+void ApplySceneScale() {
+  const float factor = DlssRenderFactor(g_scene.mode);
+  const Scale scale{g_render_scale.x * factor, g_render_scale.y * factor};
+  if (scale == Scale{g_scale_x, g_scale_y}) return;
+  g_scale_x = scale.x;
+  g_scale_y = scale.y;
+  static Scale logged;  // the scale also changes at every output phase
+  if (g_scene.mode != DlssMode::kOff && !(logged == scale)) {
+    logged = scale;
+    const Scale output{g_render_scale.x, g_render_scale.y};
+    REXLOG_INFO("DLSS: scene {}x{}, output {}x{}", scale.HostX(1280), scale.HostY(720),
+                output.HostX(1280), output.HostY(720));
+  }
+}
+
+// Halton sequence, 0..1.
+float Halton(uint32_t index, uint32_t base) {
+  float result = 0.0f, fraction = 1.0f;
+  for (; index; index /= base) {
+    fraction /= float(base);
+    result += fraction * float(index % base);
+  }
+  return result;
+}
+
+// Settings and state of the frame about to be drawn.
+void NextSceneFrame() {
+  if (!g_device || !g_dlss || !g_motion) return;
+  g_device->SetHdr(CurrentHdrSettings());
+  const bool had_scene = g_scene.had_scene;
+  if (g_scene.temporal) g_motion->EndFrame();
+  g_scene.mode = g_dlss->Available()
+                     ? DlssMode(std::clamp(REXCVAR_GET(dante_dlss), 0, 5))
+                     : DlssMode::kOff;
+  const bool neural = REXCVAR_GET(dante_dlss_nr) && g_dlss->NeuralAvailable();
+  if (g_scene.neural && !neural) g_dlss->ReleaseNeural();
+  g_scene.neural = neural;
+  const bool dlss = g_scene.mode != DlssMode::kOff;
+  g_scene.temporal = dlss || neural;
+  g_scene.split = g_scene.temporal || g_device->HdrActive();
+  g_scene.reset = !had_scene;
+  g_scene.had_scene = false;
+  g_scene.upscaled = false;
+  g_scene.resolved = false;
+  g_scene.draws = 0;
+  g_scene.jitter_x = g_scene.jitter_y = g_scene.lod_bias = 0.0f;
+  if (dlss) {
+    const float factor = DlssRenderFactor(g_scene.mode);
+    const uint32_t phases = uint32_t(std::ceil(8.0f / (factor * factor)));
+    const uint32_t index = uint32_t(g_frame % phases) + 1;
+    g_scene.jitter_x = Halton(index, 2) - 0.5f;
+    g_scene.jitter_y = Halton(index, 3) - 0.5f;
+    g_scene.lod_bias = std::log2(factor) - 0.5f;
+  }
+  if (!g_scene.temporal) {
+    g_scene.depth.Release();
+    g_scene.motion.Release();
+    if (g_texture_cache) g_texture_cache->SetLodBias(0.0f);
+  }
+  ApplySceneScale();
+}
+
 // Host render targets for the bound surfaces (RT0..3 up to the first gap, depth).
 DrawTargets BoundTargets(const uint8_t* base, uint32_t dev) {
   DrawTargets t;
   t.scale_x = g_scale_x;
   t.scale_y = g_scale_y;
   RenderTargetKey color_keys[4];
+  bool frame_color = false;
   for (uint32_t i = 0; i < 4; ++i) {
     SurfaceDesc s;
     if (!ReadSurface(base, Load32(base, dev + kDevRenderTargets + i * 4), false, s)) break;
     RenderTarget* rt = GetRenderTarget(s);
     if (!rt) break;
-    color_keys[i] = {s.base_tile, s.pitch, s.format, false};
+    color_keys[i] = {s.base_tile, s.pitch, s.format, false, g_output_phase};
+    if (!i) {
+      t.hdr = IsFrameColor(s) && rt->format == dl::TEX_FORMAT_RGBA16_FLOAT;
+      frame_color = IsFrameColor(s);
+    }
     t.color_format[i] = rt->format;
     t.guest_color_format[i] = s.format;
     t.color_count = i + 1;
@@ -1038,6 +1235,14 @@ DrawTargets BoundTargets(const uint8_t* base, uint32_t dev) {
           REXLOG_WARN("NATIVE-RT shadow map base={} used with color targets", ds.base_tile);
         }
       }
+      if (frame_color && !g_output_phase) {
+        g_scene.depth_key = {ds.base_tile, ds.pitch, ds.format, true};
+        if (g_scene.temporal) {
+          t.jitter_x = g_scene.jitter_x;
+          t.jitter_y = g_scene.jitter_y;
+          t.motion = g_motion.get();
+        }
+      }
       t.depth = rt->texture->GetDefaultView(dl::TEXTURE_VIEW_DEPTH_STENCIL);
       t.depth_format = rt->format;
       t.guest_depth_format = ds.format;
@@ -1062,6 +1267,132 @@ DrawTargets BoundTargets(const uint8_t* base, uint32_t dev) {
 void WaitForPrecompile() {
   std::unique_lock lock(g_precompile.mutex);
   g_precompile.finished_cv.wait(lock, [] { return g_precompile.finished; });
+}
+
+dl::ITexture* SceneTexture(dl::RefCntAutoPtr<dl::ITexture>& texture, const char* name,
+                           uint32_t width, uint32_t height, dl::TEXTURE_FORMAT format) {
+  if (texture && texture->GetDesc().Width == width && texture->GetDesc().Height == height) {
+    return texture;
+  }
+  texture.Release();
+  dl::TextureDesc desc;
+  desc.Name = name;
+  desc.Type = dl::RESOURCE_DIM_TEX_2D;
+  desc.Width = width;
+  desc.Height = height;
+  desc.Format = format;
+  desc.BindFlags = dl::BIND_SHADER_RESOURCE | dl::BIND_RENDER_TARGET;
+  g_device->RenderDevice()->CreateTexture(desc, nullptr, &texture);
+  return texture;
+}
+
+// Depth and motion of the scene drawn so far. False: no 3D scene this frame.
+bool PrepareTemporalInputs(RenderTarget& scene) {
+  auto it = g_render_targets.find(g_scene.depth_key);
+  if (!g_scene.temporal || g_scene.draws < 8 || it == g_render_targets.end() ||
+      !it->second.texture || !(it->second.scale == scene.scale)) {
+    return false;
+  }
+  RenderTarget& depth = it->second;
+  const uint32_t width = scene.scale.HostX(1280), height = scene.scale.HostY(720);
+  dl::ITexture* depth_copy =
+      SceneTexture(g_scene.depth, "SceneDepth", width, height, dl::TEX_FORMAT_R32_FLOAT);
+  dl::ITexture* motion =
+      SceneTexture(g_scene.motion, "SceneMotion", width, height, dl::TEX_FORMAT_RG16_FLOAT);
+  if (!depth_copy || !motion) return false;
+  CopyDepth(depth, depth_copy, 0, 0, width, height, 0, 0);
+  MotionPass::Target target;
+  target.motion = motion;
+  target.depth = depth_copy;
+  target.depth_view = depth.texture->GetDefaultView(dl::TEXTURE_VIEW_DEPTH_STENCIL);
+  target.depth_format = depth.format;
+  target.shared_memory = g_draw_renderer->SharedMemory();
+  target.index_ring = g_draw_renderer->IndexRing(target.index_ring_size, target.index_position);
+  target.jitter_x = g_scene.jitter_x;
+  target.jitter_y = g_scene.jitter_y;
+  if (!g_motion->Render(target)) g_scene.reset = true;
+  g_scene.had_scene = true;
+  return true;
+}
+
+// The scene in surface `s` is complete: makes the output image from it and
+// switches to the targets of the output phase.
+void BeginOutputPhase(const SurfaceDesc& s) {
+  RenderTarget* scene = GetRenderTarget(s);
+  if (!scene) return;
+  ScenePass::Inputs inputs;
+  inputs.scene = scene->texture;
+  if (PrepareTemporalInputs(*scene)) {
+    inputs.depth = g_scene.depth;
+    inputs.motion = g_scene.motion;
+  }
+  inputs.jitter_x = g_scene.jitter_x;
+  inputs.jitter_y = g_scene.jitter_y;
+  inputs.reset = g_scene.reset;
+  inputs.mode = g_scene.mode;
+  inputs.neural = g_scene.neural;
+  inputs.neural_settings.style = uint32_t(REXCVAR_GET(dante_dlss_nr_style));
+  inputs.neural_settings.intensity = float(REXCVAR_GET(dante_dlss_nr_intensity));
+  inputs.hdr = CurrentHdrSettings();
+  inputs.hdr.enabled = g_device->HdrActive();
+
+  g_output_phase = true;
+  g_scale_x = g_render_scale.x;
+  g_scale_y = g_render_scale.y;
+  RenderTarget* target = GetRenderTarget(s);  // may move `scene`
+  if (!target) return;
+  inputs.target = target->texture;
+  g_scene.upscaled = g_scene_pass->Run(*g_dlss, inputs);
+  // The copy the game made of the scene is read by the passes that follow.
+  if (g_scene.resolved) {
+    const ResolveTargetKey& key = g_scene.resolve_key;
+    ResolveTarget* before = FindResolveTarget(key);
+    const bool rb_swap = before && before->rb_swap;
+    if (ResolveTarget* copy =
+            GetResolveTarget(key.address, key.width, key.height, key.guest_format, 0,
+                             target->scale, target->format == dl::TEX_FORMAT_RGBA16_FLOAT);
+        copy && copy->format == target->format) {
+      dl::CopyTextureAttribs attribs(
+          target->texture, dl::RESOURCE_STATE_TRANSITION_MODE_TRANSITION, copy->texture,
+          dl::RESOURCE_STATE_TRANSITION_MODE_TRANSITION);
+      dl::Box box(0, copy->texture->GetDesc().Width, 0, copy->texture->GetDesc().Height);
+      attribs.pSrcBox = &box;
+      g_device->Context()->CopyTexture(attribs);
+      copy->rb_swap = rb_swap;
+      copy->sequence = ++g_resolve_sequence;
+    }
+  }
+  if (g_log_this_frame) {
+    REXLOG_INFO("NATIVE-RT f{} output phase: scene draws={} depth={} dlss={}", g_frame,
+                g_scene.draws, inputs.depth != nullptr, g_scene.upscaled);
+    if (g_dump_this_frame) {
+      auto dump = [&](dl::ITexture* texture, const char* name) {
+        if (!texture) return;
+        DumpTexturePng(g_device->RenderDevice(), g_device->Context(), texture,
+                       FrameDumpDirectory() / fmt::format("f{}_50_{}.png", g_frame, name));
+      };
+      dump(inputs.scene, "scene");
+      dump(inputs.motion, "motion");
+      dump(inputs.target, "output");
+    }
+  }
+}
+
+// The scene ends at the first HUD or menu draw into the frame, or at the last
+// pass of the frame (contrast, brightness and gamma) when there is none.
+void MaybeBeginOutputPhase(uint32_t dev, const uint8_t* base, const GuestShaderCode& vertex,
+                           const GuestShaderCode& pixel) {
+  constexpr uint64_t kCalibrationPixelShader = 0xBAF5B685FE13F068ull;
+  SurfaceDesc s;
+  if (!ReadSurface(base, Load32(base, dev + kDevRenderTargets), false, s) || !IsFrameColor(s)) {
+    return;
+  }
+  auto hash = [](const GuestShaderCode& code) {
+    return code.ucode ? XXH3_64bits(code.ucode, code.dwords * sizeof(uint32_t)) : 0;
+  };
+  if (IsUiVertexShader(hash(vertex)) || hash(pixel) == kCalibrationPixelShader) {
+    BeginOutputPhase(s);
+  }
 }
 
 void SubmitDraw(uint32_t dev, uint32_t initiator, uint32_t dma_base, uint32_t dma_size,
@@ -1094,14 +1425,20 @@ void SubmitDraw(uint32_t dev, uint32_t initiator, uint32_t dma_base, uint32_t dm
     g_register_file->values[fetch] = GpuAddress(inline_draw->data) | 3;
     g_register_file->values[fetch + 1] = (words << 2) | 2;  // k8in32
   }
+  const GuestShaderCode vertex = VertexShaderCode(base, dev), pixel = PixelShaderCode(base, dev);
+  if (g_scene.split && !g_output_phase) MaybeBeginOutputPhase(dev, base, vertex, pixel);
+  const DrawTargets targets = BoundTargets(base, dev);
   TranslatedShaders shaders;
-  if (!g_shader_cache->Prepare(*g_register_file, VertexShaderCode(base, dev),
-                               PixelShaderCode(base, dev), shaders)) {
+  if (!g_shader_cache->Prepare(*g_register_file, vertex, pixel, targets.hdr, shaders)) {
     ++g_draws_without_shaders;
     return;
   }
-  g_draw_renderer->Draw(*g_register_file, shaders, BoundTargets(base, dev), base, g_log_this_frame,
-                        inline_draw ? 95u : ~0u);
+  if (g_scene.temporal) g_texture_cache->SetLodBias(g_output_phase ? 0.0f : g_scene.lod_bias);
+  if (g_draw_renderer->Draw(*g_register_file, shaders, targets, base, g_log_this_frame,
+                            inline_draw ? 95u : ~0u) &&
+      targets.motion) {
+    ++g_scene.draws;
+  }
 }
 
 // Instant replay: the last presented frames, downscaled, kept on the GPU; Home
@@ -1518,24 +1855,27 @@ bool Start(rex::ui::Window* window, const std::filesystem::path& cache_dir, std:
       g_device->RenderDevice(), g_device->Context(),
       [](uint32_t address, uint32_t width, uint32_t height, uint32_t format,
          bool& rb_swap) -> dl::ITexture* {
-        auto it = g_resolve_targets.find(ResolveTargetKey{address, width, height, format});
-        if (it != g_resolve_targets.end()) {
-          rb_swap = it->second.rb_swap;
-          return it->second.texture.RawPtr();
+        if (ResolveTarget* t = FindResolveTarget({address, width, height, format})) {
+          rb_swap = t->rb_swap;
+          return t->texture.RawPtr();
         }
         // k_8_8_8_8 over a depth resolve (k_24_8): its raw words, from the
         // next resolve on.
         if (format != uint32_t(rex::graphics::xenos::TextureFormat::k_8_8_8_8)) return nullptr;
-        it = g_resolve_targets.find(ResolveTargetKey{
-            address, width, height, uint32_t(rex::graphics::xenos::TextureFormat::k_24_8)});
-        if (it == g_resolve_targets.end()) return nullptr;
-        it->second.depth_bits_wanted = true;
+        ResolveTarget* t = FindResolveTarget(
+            {address, width, height, uint32_t(rex::graphics::xenos::TextureFormat::k_24_8)});
+        if (!t) return nullptr;
+        t->depth_bits_wanted = true;
         rb_swap = false;
-        return it->second.depth_bits.RawPtr();
+        return t->depth_bits.RawPtr();
       });
   g_draw_renderer = std::make_unique<DrawRenderer>(g_device->RenderDevice(), g_device->Context(),
                                                    g_texture_cache.get());
   g_smaa = std::make_unique<SmaaPass>(g_device.get());
+  g_dlss = std::make_unique<Dlss>(g_device->RenderDevice(), g_device->Context());
+  g_motion = std::make_unique<MotionPass>(g_device.get());
+  g_scene_pass = std::make_unique<ScenePass>(g_device.get());
+  NextSceneFrame();
   g_overlay = std::make_unique<OverlayRenderer>(g_device.get());
   g_device->SetBeforePresent(
       [](dl::ITextureView* back_buffer) { g_overlay->Draw(g_device->Context(), back_buffer); });
@@ -1622,6 +1962,12 @@ void Stop() {
   g_replay = {};
   g_depth_copy = {};
   g_depth_bits = {};
+  g_color_copy = {};
+  g_scene = {};
+  g_output_phase = false;
+  g_scene_pass.reset();
+  g_motion.reset();
+  g_dlss.reset();
   g_front_views.clear();
   g_loaded_vs = {};
   g_last_ps = {};
@@ -1741,8 +2087,11 @@ void AfterResolve(const CallArgs& a, const uint8_t* base) {
       slice = std::min(a.r[6], volume_depth - 1);
     }
     ResolveTarget* t = GetResolveTarget(address, width, height, guest_format,
-                                        volume_depth ? slice + 1 : 0, rt->scale);
+                                        volume_depth ? slice + 1 : 0, rt->scale,
+                                        IsFrameColor(s) &&
+                                            rt->format == dl::TEX_FORMAT_RGBA16_FLOAT);
     if (t) {
+      t->sequence = ++g_resolve_sequence;
       t->volume_depth = volume_depth;
       t->slice = slice;
     }
@@ -1767,7 +2116,10 @@ void AfterResolve(const CallArgs& a, const uint8_t* base) {
     bool rb_swap = dest_info != ~0u ? bool((dest_info >> 24) & 1) : t && t->rb_swap;
     if (dest_info == ~0u) ++g_swap_dest_info_missing;
     const char* result = "skipped";
-    if (t && !from_depth && t->format == rt->format) {
+    const bool hdr_to_8bit = t && !from_depth && IsFrameColor(s) &&
+                             rt->format == dl::TEX_FORMAT_RGBA16_FLOAT &&
+                             t->format == dl::TEX_FORMAT_RGBA8_UNORM;
+    if (t && !from_depth && (t->format == rt->format || hdr_to_8bit)) {
       x2 = std::min({x2, rt->width, x1 + (t->width - std::min(dst_x, t->width))});
       y2 = std::min({y2, rt->height, y1 + (t->height - std::min(dst_y, t->height))});
       if (x2 > x1 && y2 > y1) {
@@ -1781,7 +2133,16 @@ void AfterResolve(const CallArgs& a, const uint8_t* base) {
         // The source is usually still bound as the render target.
         g_device->Context()->SetRenderTargets(0, nullptr, nullptr,
                                               dl::RESOURCE_STATE_TRANSITION_MODE_NONE);
-        g_device->Context()->CopyTexture(copy);
+        if (hdr_to_8bit) {
+          CopyColor(*rt, t->texture, rt->scale.HostX(x1), rt->scale.HostY(y1), rt->scale.HostX(x2),
+                    rt->scale.HostY(y2), t->scale.HostX(dst_x), t->scale.HostY(dst_y));
+        } else {
+          g_device->Context()->CopyTexture(copy);
+        }
+        if (!g_output_phase && !volume_depth && IsFrameColor(s) && width >= 1280) {
+          g_scene.resolve_key = {address, width, height, guest_format};
+          g_scene.resolved = true;
+        }
         t->rb_swap = rb_swap;
         result = rb_swap ? "copied(rb swap)" : "copied";
         QueueReadback(*t, base, dest);
@@ -1935,8 +2296,7 @@ void UpdateRenderScale(const uint8_t* base) {
   }
   if (scale == g_render_scale) return;
   g_render_scale = scale;
-  g_scale_x = scale.x;
-  g_scale_y = scale.y;
+  ApplySceneScale();
   g_device->SetDisplayAspect(scale.display_aspect, true);
   if (!scale.standard_definition) {
     float aspect = float(scale.display_aspect);
@@ -1961,6 +2321,7 @@ void AfterSwap(const CallArgs& a, const uint8_t* base, bool log_next_frame) {
     g_shadow_map_factor = factor;
     REXLOG_INFO("DanteDevice: shadow map scale {}", factor);
   }
+  g_output_phase = false;
   UpdateRenderScale(base);
 
   uint32_t front = a.r[1];
@@ -1972,8 +2333,8 @@ void AfterSwap(const CallArgs& a, const uint8_t* base, bool log_next_frame) {
     address = GpuAddress(dword1 & 0xFFFFF000u);
     key = {address, (dword2 & 0x1FFF) + 1, ((dword2 >> 13) & 0x1FFF) + 1, dword1 & 0x3F};
   }
-  auto it = g_resolve_targets.find(key);
-  bool found = it != g_resolve_targets.end() && it->second.texture;
+  ResolveTarget* front_target = FindResolveTarget(key);
+  const bool found = front_target != nullptr;
 
   // Debug view: present a color host RT instead of the front buffer.
   dl::ITextureView* debug_view = nullptr;
@@ -2006,24 +2367,24 @@ void AfterSwap(const CallArgs& a, const uint8_t* base, bool log_next_frame) {
       auto dir = FrameDumpDirectory() / "record";
       std::error_code ec;
       std::filesystem::create_directories(dir, ec);
-      DumpTexturePng(g_device->RenderDevice(), g_device->Context(), it->second.texture,
+      DumpTexturePng(g_device->RenderDevice(), g_device->Context(), front_target->texture,
                      dir / fmt::format("f{:06}.png", g_frame));
     }
     REXLOG_INFO(
         "NATIVE-REC f{} front={:08X} {}x{} fmt={} rb_swap={} draws={} resolves={} "
         "dest_info_missing={}{}",
-        g_frame, address, key.width, key.height, key.guest_format, found && it->second.rb_swap,
+        g_frame, address, key.width, key.height, key.guest_format, found && front_target->rb_swap,
         g_swap_draws, g_swap_resolves, g_swap_dest_info_missing,
         found ? "" : " (front buffer missing)");
     rex::cvar::SetFlagByName("dante_record_frames", std::to_string(record - 1));
   }
   // Anti-alias the finished frame (3D and UI) before it is presented.
-  if (found && g_smaa && REXCVAR_GET(dante_smaa)) {
+  if (found && g_smaa && REXCVAR_GET(dante_smaa) && !g_scene.upscaled) {
     if (g_dump_this_frame) {
-      DumpTexturePng(g_device->RenderDevice(), g_device->Context(), it->second.texture,
+      DumpTexturePng(g_device->RenderDevice(), g_device->Context(), front_target->texture,
                      FrameDumpDirectory() / fmt::format("f{}_98_front_before_smaa.png", g_frame));
     }
-    g_smaa->Apply(it->second.texture);
+    g_smaa->Apply(front_target->texture);
     if (g_dump_this_frame && g_smaa->Edges()) {
       DumpTexturePng(g_device->RenderDevice(), g_device->Context(), g_smaa->Edges(),
                      FrameDumpDirectory() / fmt::format("f{}_98_smaa_edges.png", g_frame));
@@ -2035,14 +2396,14 @@ void AfterSwap(const CallArgs& a, const uint8_t* base, bool log_next_frame) {
     // The front buffer's fetch swizzle (dword 3 bits 1-12) maps the stored
     // channels to RGB, e.g. ZYX1 for this game's BGR-ordered front buffer.
     front_swizzle = (Load32(base, front + 0x28) >> 1) & 0xFFF;
-    if (it->second.rb_swap) front_swizzle = SwapRedBlueSwizzle(front_swizzle);
-    front_view = FrontBufferView(it->second.texture, front_swizzle);
+    if (front_target->rb_swap) front_swizzle = SwapRedBlueSwizzle(front_swizzle);
+    front_view = FrontBufferView(front_target->texture, front_swizzle);
   }
   ReplayCapture(debug_view ? debug_view : front_view,
                 fmt::format("f{} front={:08X} {}x{} fmt={} rb_swap={} swizzle={:03X} draws={} "
                             "resolves={} dest_info_missing={} new_targets={}{}",
                             g_frame, address, key.width, key.height, key.guest_format,
-                            found && it->second.rb_swap, front_swizzle, g_swap_draws,
+                            found && front_target->rb_swap, front_swizzle, g_swap_draws,
                             g_swap_resolves, g_swap_dest_info_missing, g_swap_new_targets,
                             found ? "" : " (front buffer missing)"));
   if (REXCVAR_GET(dante_replay_dump)) {
@@ -2059,10 +2420,11 @@ void AfterSwap(const CallArgs& a, const uint8_t* base, bool log_next_frame) {
   }
   g_swap_draws = g_swap_resolves = g_swap_dest_info_missing = g_swap_new_targets = 0;
   if (g_dump_this_frame && found) {
-    DumpTexturePng(g_device->RenderDevice(), g_device->Context(), it->second.texture,
+    DumpTexturePng(g_device->RenderDevice(), g_device->Context(), front_target->texture,
                    FrameDumpDirectory() / fmt::format("f{}_99_front.png", g_frame));
   }
   ++g_frame;
+  NextSceneFrame();
   if (g_frame == 300 && !g_startup_marker.empty()) {
     std::error_code ec;
     std::filesystem::remove(g_startup_marker, ec);
@@ -2104,6 +2466,12 @@ void AfterSwap(const CallArgs& a, const uint8_t* base, bool log_next_frame) {
 }
 
 bool StandardDefinitionMode() { return g_standard_definition; }
+
+double GameDisplayAspect() {
+  std::lock_guard lock(g_mutex);
+  const double aspect = g_render_scale.display_aspect;
+  return std::abs(aspect - 16.0 / 9.0) > 0.01 ? aspect : 0.0;
+}
 
 PresentCount PresentedFrames() {
   std::lock_guard lock(g_present_mutex);

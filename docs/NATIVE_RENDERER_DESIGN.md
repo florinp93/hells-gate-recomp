@@ -41,8 +41,18 @@ Map of the D3D layer: `docs/NATIVE_D3D_MAP.md`.
 | `draw_renderer.{h,cpp}` | Pipelines, shared memory, constants; issues the draws |
 | `vulkan_device.{h,cpp}` | DiligentCore Vulkan device and swap chain on the game window |
 | `smaa_pass.{h,cpp}` | SMAA on the presented frame |
+| `hdr_shader.{h,cpp}` | Takes the SDR limits out of pixel shaders that draw into the FP16 scene |
+| `motion_pass.{h,cpp}` | Motion vectors: the depth prepass replayed with the previous frame's matrices |
+| `scene_pass.{h,cpp}` | Finished scene -> output image: DLSS, DLSS 5, HDR paper white and peak |
+| `dlss.{h,cpp}` | NVIDIA NGX: DLSS Super Resolution and neural rendering |
 | `button_glyphs.{h,cpp}` | PlayStation / keyboard button prompts |
 | `renderer_config.{h,cpp}` | `renderer` cvar; GPU plugin settings for `renderer=dante` |
+
+With HDR or DLSS on, a frame has two phases. The 3D scene is drawn at the render
+resolution (and, in HDR, into RGBA16F). At the first HUD or menu draw into the
+frame, or the final calibration pass if there is none, `BeginOutputPhase` makes the
+output image from it, and everything after that draws at the output resolution into
+targets of its own. With both off the frame is drawn as before.
 
 ## Architecture
 

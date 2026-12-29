@@ -37,11 +37,100 @@ index 3e7ae1b..98a518f 100644
      bool     m_ImageAcquired   = false;
      Uint32   m_FrameIndex      = 1;
  };
+diff --git a/Graphics/GraphicsEngineVulkan/src/EngineFactoryVk.cpp b/Graphics/GraphicsEngineVulkan/src/EngineFactoryVk.cpp
+index e553b57..88096a2 100644
+--- a/Graphics/GraphicsEngineVulkan/src/EngineFactoryVk.cpp
++++ b/Graphics/GraphicsEngineVulkan/src/EngineFactoryVk.cpp
+@@ -755,6 +755,10 @@ void EngineFactoryVkImpl::CreateDeviceAndContextsVk(const EngineVkCreateInfo& En
+         if (Instance->IsExtensionEnabled(VK_KHR_SURFACE_EXTENSION_NAME))
+             DeviceExtensions.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+ 
++        // vkSetHdrMetadataEXT
++        if (PhysicalDevice->IsExtensionSupported(VK_EXT_HDR_METADATA_EXTENSION_NAME))
++            DeviceExtensions.push_back(VK_EXT_HDR_METADATA_EXTENSION_NAME);
++
+         if (PhysicalDevice->IsExtensionSupported(VK_KHR_MAINTENANCE1_EXTENSION_NAME))
+             DeviceExtensions.push_back(VK_KHR_MAINTENANCE1_EXTENSION_NAME); // To allow negative viewport height
+         else
+@@ -1299,6 +1303,21 @@ void EngineFactoryVkImpl::CreateDeviceAndContextsVk(const EngineVkCreateInfo& En
+                 NextExt  = &EnabledExtFeats.HostImageCopy.pNext;
+             }
+ 
++            // DLSS addresses its buffers by device address; ray tracing has enabled it already.
++            if (EnabledFeatures.RayTracing == DEVICE_FEATURE_STATE_DISABLED &&
++                PhysicalDevice->IsExtensionSupported(VK_NVX_BINARY_IMPORT_EXTENSION_NAME) &&
++                PhysicalDevice->IsExtensionSupported(VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME) &&
++                DeviceExtFeatures.BufferDeviceAddress.bufferDeviceAddress == VK_TRUE)
++            {
++                DeviceExtensions.push_back(VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME);
++                EnabledExtFeats.BufferDeviceAddress                                  = DeviceExtFeatures.BufferDeviceAddress;
++                EnabledExtFeats.BufferDeviceAddress.bufferDeviceAddressCaptureReplay = VK_FALSE;
++                EnabledExtFeats.BufferDeviceAddress.bufferDeviceAddressMultiDevice   = VK_FALSE;
++
++                *NextExt = &EnabledExtFeats.BufferDeviceAddress;
++                NextExt  = &EnabledExtFeats.BufferDeviceAddress.pNext;
++            }
++
+             // Append user-defined features
+             *NextExt = EngineCI.pDeviceExtensionFeatures;
+         }
+diff --git a/Graphics/GraphicsEngineVulkan/src/SwapChainVkImpl.cpp b/Graphics/GraphicsEngineVulkan/src/SwapChainVkImpl.cpp
+index 661db63..924415f 100644
+--- a/Graphics/GraphicsEngineVulkan/src/SwapChainVkImpl.cpp
++++ b/Graphics/GraphicsEngineVulkan/src/SwapChainVkImpl.cpp
+@@ -208,14 +208,44 @@ void SwapChainVkImpl::CreateVulkanSwapChain()
+     }
+     else
+     {
+-        bool FmtFound = false;
++        // Each back buffer format is used with one color space. A surface lists the same
++        // format several times, in no particular order.
++        auto GetFormatColorSpace = [](VkFormat Format) {
++            switch (Format)
++            {
++                case VK_FORMAT_A2B10G10R10_UNORM_PACK32:
++                case VK_FORMAT_A2R10G10B10_UNORM_PACK32: return VK_COLOR_SPACE_HDR10_ST2084_EXT;
++                case VK_FORMAT_R16G16B16A16_SFLOAT: return VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT;
++                default: return VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
++            }
++        };
++        auto FindFormat = [&SupportedFormats](VkFormat Format, VkColorSpaceKHR Space) {
++            for (const VkSurfaceFormatKHR& SrfFmt : SupportedFormats)
++            {
++                if (SrfFmt.format == Format && SrfFmt.colorSpace == Space)
++                    return true;
++            }
++            return false;
++        };
++
++        const VkColorSpaceKHR WantedSpace = GetFormatColorSpace(m_VkColorFormat);
++        if (WantedSpace != VK_COLOR_SPACE_SRGB_NONLINEAR_KHR && !FindFormat(m_VkColorFormat, WantedSpace))
++        {
++            // No HDR on this surface: the caller sees the SDR format in the swap chain description.
++            LOG_WARNING_MESSAGE("The surface has no HDR color space for ", GetTextureFormatAttribs(m_SwapChainDesc.ColorBufferFormat).Name, ". RGBA8_UNORM will be used.");
++            m_SwapChainDesc.ColorBufferFormat = TEX_FORMAT_RGBA8_UNORM;
++            m_VkColorFormat                   = TexFormatToVkFormat(m_SwapChainDesc.ColorBufferFormat);
++        }
++
++        bool FmtFound = FindFormat(m_VkColorFormat, GetFormatColorSpace(m_VkColorFormat));
++        if (FmtFound)
++            ColorSpace = GetFormatColorSpace(m_VkColorFormat);
+         for (const VkSurfaceFormatKHR& SrfFmt : SupportedFormats)
+         {
+-            if (SrfFmt.format == m_VkColorFormat)
++            if (!FmtFound && SrfFmt.format == m_VkColorFormat)
+             {
+                 FmtFound   = true;
+                 ColorSpace = SrfFmt.colorSpace;
+-                break;
+             }
+         }
+         if (!FmtFound)
 diff --git a/Graphics/GraphicsEngineVulkan/src/VulkanTypeConversions.cpp b/Graphics/GraphicsEngineVulkan/src/VulkanTypeConversions.cpp
-index dcab4e9..781fef2 100644
+index 81f9356..1a01885 100644
 --- a/Graphics/GraphicsEngineVulkan/src/VulkanTypeConversions.cpp
 +++ b/Graphics/GraphicsEngineVulkan/src/VulkanTypeConversions.cpp
-@@ -135,9 +135,9 @@ public:
+@@ -137,9 +137,9 @@ public:
  
          // http://www.g-truc.net/post-0335.html
          // http://renderingpipeline.com/2012/07/texture-compression/
@@ -54,7 +143,7 @@ index dcab4e9..781fef2 100644
          m_FmtToVkFmtMap[TEX_FORMAT_BC2_TYPELESS]   = VK_FORMAT_BC2_UNORM_BLOCK;
          m_FmtToVkFmtMap[TEX_FORMAT_BC2_UNORM]      = VK_FORMAT_BC2_UNORM_BLOCK;
          m_FmtToVkFmtMap[TEX_FORMAT_BC2_UNORM_SRGB] = VK_FORMAT_BC2_SRGB_BLOCK;
-@@ -352,8 +352,8 @@ public:
+@@ -354,8 +354,8 @@ public:
  
          m_VkFmtToTexFmtMap[VK_FORMAT_BC1_RGB_UNORM_BLOCK]       = TEX_FORMAT_BC1_UNORM;
          m_VkFmtToTexFmtMap[VK_FORMAT_BC1_RGB_SRGB_BLOCK]        = TEX_FORMAT_BC1_UNORM_SRGB;
@@ -65,3 +154,18 @@ index dcab4e9..781fef2 100644
          m_VkFmtToTexFmtMap[VK_FORMAT_BC2_UNORM_BLOCK]           = TEX_FORMAT_BC2_UNORM;
          m_VkFmtToTexFmtMap[VK_FORMAT_BC2_SRGB_BLOCK]            = TEX_FORMAT_BC2_UNORM_SRGB;
          m_VkFmtToTexFmtMap[VK_FORMAT_BC3_UNORM_BLOCK]           = TEX_FORMAT_BC3_UNORM;
+diff --git a/Graphics/GraphicsEngineVulkan/src/VulkanUtilities/Instance.cpp b/Graphics/GraphicsEngineVulkan/src/VulkanUtilities/Instance.cpp
+index 4534337..7ccd36a 100644
+--- a/Graphics/GraphicsEngineVulkan/src/VulkanUtilities/Instance.cpp
++++ b/Graphics/GraphicsEngineVulkan/src/VulkanUtilities/Instance.cpp
+@@ -376,6 +376,10 @@ Instance::Instance(const CreateInfo& CI) :
+     {
+         InstanceExtensions.push_back(VK_KHR_SURFACE_EXTENSION_NAME);
+ 
++        // HDR10 and scRGB surface formats
++        if (IsExtensionAvailable(VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME))
++            InstanceExtensions.push_back(VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME);
++
+         // Enable only available surface extensions. Compiled-in window system support does not
+         // imply runtime availability (e.g. RenderDoc may not expose Wayland support).
+         // The extension for the requested window system is checked when creating the surface.

@@ -11,6 +11,7 @@ endif()
 
 option(DANTESINFERNO_NATIVE_RENDERER "Build native DiligentCore/Vulkan renderer" ON)
 option(DANTESINFERNO_FIDELITYFX "Enable AMD FidelityFX present effects (CAS/FSR)" ON)
+option(DANTESINFERNO_DLSS "NVIDIA DLSS in the native renderer (Windows x64, thirdparty/dlss)" ON)
 # God mode / one-hit kills for recording playthroughs; never in releases
 # (package-release.ps1 refuses an exe that has them).
 option(DANTESINFERNO_DEV_CHEATS "Build the development cheats (src/damage_hooks.cpp)" OFF)
@@ -152,6 +153,10 @@ if(DANTESINFERNO_NATIVE_RENDERER)
     add_library(dante_renderer STATIC
         src/renderer/renderer.cpp
         src/renderer/draw_renderer.cpp
+        src/renderer/dlss.cpp
+        src/renderer/hdr_shader.cpp
+        src/renderer/motion_pass.cpp
+        src/renderer/scene_pass.cpp
         src/renderer/pipeline_storage.cpp
         src/renderer/png_dump.cpp
         src/renderer/button_glyphs.cpp
@@ -226,6 +231,26 @@ extern const size_t kGlyphIconFileCount = sizeof(kGlyphIconFiles) / sizeof(kGlyp
         volk::volk
         Vulkan::Headers
     )
+
+    # NVIDIA DLSS (https://github.com/NVIDIA/DLSS): NGX import library, and
+    # nvngx_dlss.dll next to the exe. DLSS 5's nvngx_dlssnr.dll is never shipped;
+    # the user puts their own copy there.
+    set(DLSS_SDK_DIR "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/dlss")
+    if(DANTESINFERNO_DLSS AND WIN32 AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
+        if(EXISTS "${DLSS_SDK_DIR}/include/nvsdk_ngx_vk.h")
+            target_compile_definitions(dante_renderer PRIVATE DANTESINFERNO_DLSS)
+            target_include_directories(dante_renderer SYSTEM PRIVATE "${DLSS_SDK_DIR}/include")
+            target_link_libraries(dante_renderer PRIVATE
+                "${DLSS_SDK_DIR}/lib/Windows_x86_64/x64/nvsdk_ngx_d.lib")
+            add_custom_command(TARGET dantes_inferno POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    "${DLSS_SDK_DIR}/lib/Windows_x86_64/rel/nvngx_dlss.dll"
+                    "$<TARGET_FILE_DIR:dantes_inferno>")
+        else()
+            message(WARNING "DLSS is off: ${DLSS_SDK_DIR} is missing. Clone it with:\n"
+                "  git clone --depth 1 --branch v310.9.16 https://github.com/NVIDIA/DLSS.git thirdparty/dlss")
+        endif()
+    endif()
 
     # dante_gpu: the SDK's Xenos graphics backend compiled in-process
     # (core + SPIR-V + Vulkan), replacing the runtime-loaded rexgpu-xenos.dll

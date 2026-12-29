@@ -52,6 +52,7 @@ Source: "{#GameBuildDir}\dantes_inferno.exe"; DestDir: "{app}"; Flags: ignorever
 Source: "{#GameBuildDir}\rexruntime.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#GameBuildDir}\rexgpu-xenos.dll"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#GameBuildDir}\amd_fidelityfx_dx12.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#GameBuildDir}\nvngx_dlss.dll"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 #define FfxVkPath GameBuildDir + "\thirdparty\rexglue-sdk\out\win-amd64\amd_fidelityfx_vk.dll"
 #if FileExists(FfxVkPath)
 Source: "{#FfxVkPath}"; DestDir: "{app}"; Flags: ignoreversion

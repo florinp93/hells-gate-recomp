@@ -1,4 +1,5 @@
 #include "shader_cache.h"
+#include "hdr_shader.h"
 #include "path_util.h"
 
 #include "pipeline_storage.h"
@@ -182,7 +183,8 @@ struct ShaderCache::Impl {
   dl::IShader* Build(GuestShader& entry, uint64_t modification, uint64_t hash,
                      rg::SpirvShaderTranslator& translator) {
     dl::RefCntAutoPtr<dl::IShader> result;
-    auto* translation = entry.shader->GetOrCreateTranslation(modification);
+    auto* translation =
+        entry.shader->GetOrCreateTranslation(modification & ~kHdrPixelModification);
     if (!translation->is_translated()) translator.TranslateAnalyzedShader(*translation);
     const bool is_vertex = entry.shader->type() == rg::xenos::ShaderType::kVertex;
     if (translation->is_valid() && !translation->translated_binary().empty()) {
@@ -192,6 +194,7 @@ struct ShaderCache::Impl {
       ci.EntryPoint = "main";
       std::vector<uint32_t> spirv =
           PrepareSpirvForDiligent(translation->translated_binary(), is_vertex);
+      if (!is_vertex && (modification & kHdrPixelModification)) PatchShaderForHdr(spirv);
       ci.ByteCode = spirv.data();
       ci.ByteCodeSize = spirv.size() * sizeof(uint32_t);
       device->CreateShader(ci, &result);
@@ -219,7 +222,8 @@ ShaderCache::~ShaderCache() = default;
 // (VulkanPipelineCache::GetCurrent{Vertex,Pixel}ShaderModification) for the
 // host render target path, without clip/cull distances.
 bool ShaderCache::Prepare(const rg::RegisterFile& regs, const GuestShaderCode& vs_code,
-                          const GuestShaderCode& ps_code, TranslatedShaders& out) {
+                          const GuestShaderCode& ps_code, bool hdr_target,
+                          TranslatedShaders& out) {
   out = {};
   if (!vs_code.ucode || !vs_code.dwords) return false;
   uint64_t vs_hash = 0, ps_hash = 0;
@@ -288,11 +292,13 @@ bool ShaderCache::Prepare(const rg::RegisterFile& regs, const GuestShaderCode& v
                  !rg::draw_util::DoesCoverageDependOnAlpha(regs.Get<RB_COLORCONTROL>()))
             ? DepthStencilMode::kEarlyHint
             : DepthStencilMode::kNoModifiers;
-    out.pixel = impl_->Compile(*ps, ps_mod.value, ps_hash);
+    const uint64_t pixel_modification =
+        ps_mod.value | (hdr_target ? kHdrPixelModification : 0);
+    out.pixel = impl_->Compile(*ps, pixel_modification, ps_hash);
     out.pixel_info = ps->shader.get();
-    out.pixel_key = ShaderKey(ps_hash, ps_mod.value);
+    out.pixel_key = ShaderKey(ps_hash, pixel_modification);
     out.pixel_hash = ps_hash;
-    out.pixel_modification = ps_mod.value;
+    out.pixel_modification = pixel_modification;
     if (!out.pixel) return false;
   }
   return out.vertex != nullptr;

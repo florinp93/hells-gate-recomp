@@ -85,6 +85,8 @@ if (Test-Path $staging) { Remove-Item $staging -Recurse -Force }
 New-Item -ItemType Directory -Path (Join-Path $staging "game") -Force | Out-Null
 foreach ($f in $gameFiles) { Copy-Item (Join-Path $GameBuildDir $f) $staging }
 if (Test-Path $ffxVkDll) { Copy-Item $ffxVkDll $staging }
+$dlssDll = Join-Path $GameBuildDir "nvngx_dlss.dll"
+if (Test-Path $dlssDll) { Copy-Item $dlssDll $staging }
 $launcherBin = Join-Path $root "DantesInfernoLauncher\bin\$Configuration"
 foreach ($f in @("DantesInfernoLauncher.exe", "DantesInferno.Shared.dll", "version.txt")) {
     Copy-Item (Join-Path $launcherBin $f) $staging
